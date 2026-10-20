@@ -57,7 +57,7 @@ public final class SearchBar {
         this.box = new EditBox(font, 0, 0, 0, 9, hint);
         this.box.setMaxLength(50);
         this.box.setBordered(false);
-        this.box.setTextColor(0xFFFFFF);
+        this.box.setTextColor(UiPalette.searchText());
         this.box.setCanLoseFocus(true);
         this.box.setHint(hint);
     }

@@ -5,6 +5,7 @@ import com.homemine.creativewell.config.CreativeGridConfig.JeiLinkMode;
 import com.homemine.creativewell.config.CreativeGridConfig.MaxColumnsMode;
 import com.homemine.creativewell.config.CreativeGridConfig.SearchShareMode;
 import com.homemine.creativewell.config.CreativeGridConfig.ShiftClickAction;
+import com.homemine.creativewell.config.CreativeGridConfig.Style;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
@@ -26,7 +27,7 @@ import net.minecraft.util.Mth;
  */
 public final class SettingsPanel {
     private static final int PANEL_WIDTH = 240;
-    private static final int PANEL_HEIGHT = 134;
+    private static final int PANEL_HEIGHT = 181;
     private static final int INSET = 6;
     private static final int CONTENT_WIDTH = PANEL_WIDTH - INSET * 2;
     private static final int BUTTON_HEIGHT = 14;
@@ -44,28 +45,15 @@ public final class SettingsPanel {
     private static final int SEARCH_ROW_Y = 85;
     private static final int JEI_LABEL_Y = 103;
     private static final int JEI_ROW_Y = 114;
+    private static final int STYLE_LABEL_Y = 132;
+    private static final int STYLE_ROW_Y = 143;
+    private static final int STYLE_ROW2_Y = STYLE_ROW_Y + BUTTON_HEIGHT + 4;
 
     /** One slider stop per column count, then the two uncapped modes. */
     private static final int BOUNDED_STOPS = CreativeGridConfig.MAX_COLUMNS - CreativeGridConfig.MIN_COLUMNS + 1;
     private static final int UNLIMITED_STOP = BOUNDED_STOPS;
     private static final int IGNORE_JEI_STOP = BOUNDED_STOPS + 1;
     private static final int TOTAL_STOPS = BOUNDED_STOPS + 2;
-
-    private static final int PANEL_COLOR = 0xF0101010;
-    private static final int BORDER_COLOR = 0xFF909090;
-    private static final int SEPARATOR_COLOR = 0x40FFFFFF;
-    private static final int TEXT_COLOR = 0xFFE0E0E0;
-    private static final int MUTED_TEXT_COLOR = 0xFF9A9A9A;
-    private static final int BUTTON_COLOR = 0xFF3A3A3A;
-    private static final int BUTTON_HOVER_COLOR = 0xFF4E4E4E;
-    private static final int BUTTON_BORDER_COLOR = 0xFF232323;
-    private static final int BUTTON_TEXT_COLOR = 0xFFD0D0D0;
-    private static final int TRACK_COLOR = 0xFF151515;
-    private static final int TICK_COLOR = 0xFF3C3C3C;
-    private static final int THUMB_COLOR = 0xFF9A9A9A;
-    private static final int ACCENT_COLOR = 0xFFFFD24A;
-    private static final int GEAR_COLOR = 0xFFBFBFBF;
-    private static final int GEAR_HOVER_COLOR = ACCENT_COLOR;
 
     private static final Component TITLE = Component.translatable("creativewell.settings.title");
     private static final Component COLUMNS_LABEL = Component.translatable("creativewell.settings.columns.label");
@@ -81,6 +69,11 @@ public final class SettingsPanel {
     private static final Component JEI_OFF = Component.translatable("creativewell.settings.jei.off");
     private static final Component JEI_ONE_WAY = Component.translatable("creativewell.settings.jei.oneWay");
     private static final Component JEI_TWO_WAY = Component.translatable("creativewell.settings.jei.twoWay");
+    private static final Component STYLE_LABEL = Component.translatable("creativewell.settings.style.label");
+    private static final Component STYLE_MODERN = Component.translatable("creativewell.settings.style.modern");
+    private static final Component STYLE_VANILLA = Component.translatable("creativewell.settings.style.vanilla");
+    private static final Component STYLE_AE2 = Component.translatable("creativewell.settings.style.ae2");
+    private static final Component STYLE_CREATE = Component.translatable("creativewell.settings.style.create");
 
     private final Runnable onChanged;
 
@@ -185,6 +178,14 @@ public final class SettingsPanel {
             applyJeiLink(JeiLinkMode.ONE_WAY);
         } else if (this.isOverTriple(mouseX, mouseY, JEI_ROW_Y, 2)) {
             applyJeiLink(JeiLinkMode.TWO_WAY);
+        } else if (this.isOverRow(mouseX, mouseY, STYLE_ROW_Y, 0, PAIR_WIDTH)) {
+            applyStyle(Style.MODERN);
+        } else if (this.isOverRow(mouseX, mouseY, STYLE_ROW_Y, 1, PAIR_WIDTH)) {
+            applyStyle(Style.VANILLA);
+        } else if (this.isOverRow(mouseX, mouseY, STYLE_ROW2_Y, 0, PAIR_WIDTH)) {
+            applyStyle(Style.AE2);
+        } else if (this.isOverRow(mouseX, mouseY, STYLE_ROW2_Y, 1, PAIR_WIDTH)) {
+            applyStyle(Style.CREATE);
         }
 
         return true;
@@ -242,6 +243,11 @@ public final class SettingsPanel {
         commit();
     }
 
+    private void applyStyle(Style style) {
+        CreativeGridConfig.setStyle(style);
+        commit();
+    }
+
     private void commit() {
         CreativeGridConfig.save();
         this.onChanged.run();
@@ -288,37 +294,66 @@ public final class SettingsPanel {
         int y0 = this.panelY;
         int x1 = x0 + PANEL_WIDTH;
         int y1 = y0 + PANEL_HEIGHT;
-        guiGraphics.fill(x0, y0, x1, y1, PANEL_COLOR);
-        guiGraphics.fill(x0, y0, x1, y0 + 1, BORDER_COLOR);
-        guiGraphics.fill(x0, y1 - 1, x1, y1, BORDER_COLOR);
-        guiGraphics.fill(x0, y0, x0 + 1, y1, BORDER_COLOR);
-        guiGraphics.fill(x1 - 1, y0, x1, y1, BORDER_COLOR);
+        if (UiPalette.layered()) {
+            // Same stacked frame as the main window: dark outline, cream frame, dark seam, lit wooden body.
+            guiGraphics.fill(x0, y0, x1, y1, UiPalette.panelShadow());
+            guiGraphics.fill(x0 + 1, y0 + 1, x1 - 1, y1 - 1, UiPalette.panelBorder());
+            guiGraphics.fill(x0 + 3, y0 + 3, x1 - 3, y1 - 3, UiPalette.panelShadow());
+            guiGraphics.fill(x0 + 4, y0 + 4, x1 - 4, y1 - 4, UiPalette.panel());
+            guiGraphics.fill(x0 + 4, y0 + 4, x1 - 4, y0 + 5, UiPalette.panelHighlight());
+            int bodyHeight = y1 - 4 - (y0 + 4);
+            guiGraphics.fill(x0 + 4, y0 + 5, x1 - 4, y0 + 4 + bodyHeight / 8, UiPalette.layerLight());
+            guiGraphics.fill(x0 + 4, y1 - 4 - bodyHeight / 6, x1 - 4, y1 - 4, UiPalette.layerDark());
+        } else {
+            guiGraphics.fill(x0, y0, x1, y1, UiPalette.panel());
+            guiGraphics.fill(x0, y0, x1, y0 + 1, UiPalette.panelBorder());
+            guiGraphics.fill(x0, y1 - 1, x1, y1, UiPalette.panelBorder());
+            guiGraphics.fill(x0, y0, x0 + 1, y1, UiPalette.panelBorder());
+            guiGraphics.fill(x1 - 1, y0, x1, y1, UiPalette.panelBorder());
+            if (UiPalette.bevel()) {
+                guiGraphics.fill(x0 + 1, y0 + 1, x1 - 1, y0 + 2, UiPalette.panelHighlight());
+                guiGraphics.fill(x0 + 1, y0 + 1, x0 + 2, y1 - 1, UiPalette.panelHighlight());
+                guiGraphics.fill(x0 + 1, y1 - 2, x1 - 1, y1 - 1, UiPalette.panelShadow());
+                guiGraphics.fill(x1 - 2, y0 + 1, x1 - 1, y1 - 1, UiPalette.panelShadow());
+            }
+        }
 
-        guiGraphics.drawString(font, TITLE, x0 + INSET, y0 + TITLE_Y, ACCENT_COLOR, false);
-        guiGraphics.fill(x0 + INSET, y0 + TITLE_Y + 11, x1 - INSET, y0 + TITLE_Y + 12, SEPARATOR_COLOR);
+        guiGraphics.drawString(font, TITLE, x0 + INSET, y0 + TITLE_Y, UiPalette.accent(), false);
+        guiGraphics.fill(x0 + INSET, y0 + TITLE_Y + 11, x1 - INSET, y0 + TITLE_Y + 12, UiPalette.separator());
 
-        guiGraphics.drawString(font, columnsLabel(), x0 + INSET, y0 + COLUMNS_LABEL_Y, TEXT_COLOR, false);
+        guiGraphics.drawString(font, columnsLabel(), x0 + INSET, y0 + COLUMNS_LABEL_Y, UiPalette.text(), false);
         this.renderSlider(guiGraphics, mouseX, mouseY);
 
-        guiGraphics.drawString(font, SHIFT_LABEL, x0 + INSET, y0 + SHIFT_LABEL_Y, TEXT_COLOR, false);
+        guiGraphics.drawString(font, SHIFT_LABEL, x0 + INSET, y0 + SHIFT_LABEL_Y, UiPalette.text(), false);
         ShiftClickAction shift = CreativeGridConfig.shiftClickAction();
         this.renderButton(guiGraphics, font, INSET, SHIFT_ROW_Y, PAIR_WIDTH,
                 shift == ShiftClickAction.GRAB_FULL_STACK, mouseX, mouseY, SHIFT_GRAB);
         this.renderButton(guiGraphics, font, INSET + PAIR_WIDTH + 4, SHIFT_ROW_Y, PAIR_WIDTH,
                 shift == ShiftClickAction.STOCK_INVENTORY, mouseX, mouseY, SHIFT_STOCK);
 
-        guiGraphics.drawString(font, SEARCH_LABEL, x0 + INSET, y0 + SEARCH_LABEL_Y, TEXT_COLOR, false);
+        guiGraphics.drawString(font, SEARCH_LABEL, x0 + INSET, y0 + SEARCH_LABEL_Y, UiPalette.text(), false);
         SearchShareMode share = CreativeGridConfig.searchShareMode();
         this.renderButton(guiGraphics, font, INSET, SEARCH_ROW_Y, PAIR_WIDTH,
                 share == SearchShareMode.PER_TAB, mouseX, mouseY, SEARCH_PER_TAB);
         this.renderButton(guiGraphics, font, INSET + PAIR_WIDTH + 4, SEARCH_ROW_Y, PAIR_WIDTH,
                 share == SearchShareMode.GLOBAL, mouseX, mouseY, SEARCH_GLOBAL);
 
-        guiGraphics.drawString(font, JEI_LABEL, x0 + INSET, y0 + JEI_LABEL_Y, TEXT_COLOR, false);
+        guiGraphics.drawString(font, JEI_LABEL, x0 + INSET, y0 + JEI_LABEL_Y, UiPalette.text(), false);
         JeiLinkMode link = CreativeGridConfig.jeiLinkMode();
         this.renderTriple(guiGraphics, font, JEI_ROW_Y, 0, link == JeiLinkMode.OFF, mouseX, mouseY, JEI_OFF);
         this.renderTriple(guiGraphics, font, JEI_ROW_Y, 1, link == JeiLinkMode.ONE_WAY, mouseX, mouseY, JEI_ONE_WAY);
         this.renderTriple(guiGraphics, font, JEI_ROW_Y, 2, link == JeiLinkMode.TWO_WAY, mouseX, mouseY, JEI_TWO_WAY);
+
+        guiGraphics.drawString(font, STYLE_LABEL, x0 + INSET, y0 + STYLE_LABEL_Y, UiPalette.text(), false);
+        Style style = CreativeGridConfig.style();
+        this.renderButton(guiGraphics, font, INSET, STYLE_ROW_Y, PAIR_WIDTH,
+                style == Style.MODERN, mouseX, mouseY, STYLE_MODERN);
+        this.renderButton(guiGraphics, font, INSET + PAIR_WIDTH + 4, STYLE_ROW_Y, PAIR_WIDTH,
+                style == Style.VANILLA, mouseX, mouseY, STYLE_VANILLA);
+        this.renderButton(guiGraphics, font, INSET, STYLE_ROW2_Y, PAIR_WIDTH,
+                style == Style.AE2, mouseX, mouseY, STYLE_AE2);
+        this.renderButton(guiGraphics, font, INSET + PAIR_WIDTH + 4, STYLE_ROW2_Y, PAIR_WIDTH,
+                style == Style.CREATE, mouseX, mouseY, STYLE_CREATE);
     }
 
     /** The setting the slider currently stands for: the live value while dragging, the stored value otherwise. */
@@ -349,7 +384,7 @@ public final class SettingsPanel {
     private void renderGear(GuiGraphics guiGraphics, int mouseX, int mouseY) {
         boolean hovered = mouseX >= this.gearX && mouseX < this.gearX + CreativeGridLayout.GEAR_SIZE
                 && mouseY >= this.gearY && mouseY < this.gearY + CreativeGridLayout.GEAR_SIZE;
-        int color = hovered ? GEAR_HOVER_COLOR : GEAR_COLOR;
+        int color = hovered ? UiPalette.gearHover() : UiPalette.gear();
         int centerX = this.gearX + CreativeGridLayout.GEAR_SIZE / 2;
         int centerY = this.gearY + CreativeGridLayout.GEAR_SIZE / 2;
 
@@ -359,27 +394,30 @@ public final class SettingsPanel {
         guiGraphics.fill(centerX - 2, centerY + 5, centerX + 2, centerY + 7, color);
         guiGraphics.fill(centerX - 7, centerY - 2, centerX - 5, centerY + 2, color);
         guiGraphics.fill(centerX + 5, centerY - 2, centerX + 7, centerY + 2, color);
-        guiGraphics.fill(centerX - 2, centerY - 2, centerX + 2, centerY + 2, PANEL_COLOR);
+        guiGraphics.fill(centerX - 2, centerY - 2, centerX + 2, centerY + 2, UiPalette.panel());
     }
 
     private void renderSlider(GuiGraphics guiGraphics, int mouseX, int mouseY) {
         int trackX = this.panelX + INSET;
         int trackY = this.panelY + SLIDER_Y;
         int trackRight = trackX + CONTENT_WIDTH;
-        guiGraphics.fill(trackX, trackY, trackRight, trackY + SLIDER_HEIGHT, TRACK_COLOR);
+        guiGraphics.fill(trackX, trackY, trackRight, trackY + SLIDER_HEIGHT, UiPalette.track());
 
         // A tick per stop makes it visible that the last two are the uncapped modes and not just more column counts.
         for (int stop = 0; stop < TOTAL_STOPS; stop++) {
             int tickX = trackX + stopOffset(stop) + SLIDER_THUMB_WIDTH / 2;
             boolean uncapped = stop >= UNLIMITED_STOP;
             guiGraphics.fill(tickX, trackY + 2, tickX + 1, trackY + SLIDER_HEIGHT - 2,
-                    uncapped ? ACCENT_COLOR : TICK_COLOR);
+                    uncapped ? UiPalette.accent() : UiPalette.tick());
         }
 
         int thumbX = trackX + stopOffset(this.draggingSlider ? this.pendingStop : currentStop());
         boolean hovered = this.isOverSlider(mouseX, mouseY);
         guiGraphics.fill(thumbX, trackY, thumbX + SLIDER_THUMB_WIDTH, trackY + SLIDER_HEIGHT,
-                hovered || this.draggingSlider ? ACCENT_COLOR : THUMB_COLOR);
+                hovered || this.draggingSlider ? UiPalette.accent() : UiPalette.thumb());
+        if (UiPalette.layered()) {
+            guiGraphics.fill(thumbX + 1, trackY + 1, thumbX + SLIDER_THUMB_WIDTH - 1, trackY + 2, UiPalette.layerLight());
+        }
     }
 
     /** Pixel offset from the start of the track for a slider stop. */
@@ -397,20 +435,31 @@ public final class SettingsPanel {
         int bottom = top + BUTTON_HEIGHT;
         boolean hovered = mouseX >= left && mouseX < right && mouseY >= top && mouseY < bottom;
 
-        guiGraphics.fill(left, top, right, bottom, hovered ? BUTTON_HOVER_COLOR : BUTTON_COLOR);
+        // The selected option needs to read as selected at a glance. Colouring only the 1px border and the label
+        // left a vanilla-style panel with a dark-grey outline and dark-grey text on a light-grey button, which is
+        // all but invisible, so the whole face is darkened and the label switches to a contrasting colour.
+        guiGraphics.fill(left, top, right, bottom,
+                active ? UiPalette.buttonSelected() : hovered ? UiPalette.buttonHover() : UiPalette.button());
         if (active) {
-            guiGraphics.fill(left, top, right, top + 1, ACCENT_COLOR);
-            guiGraphics.fill(left, bottom - 1, right, bottom, ACCENT_COLOR);
-            guiGraphics.fill(left, top, left + 1, bottom, ACCENT_COLOR);
-            guiGraphics.fill(right - 1, top, right, bottom, ACCENT_COLOR);
+            guiGraphics.fill(left, top, right, top + 1, UiPalette.accent());
+            guiGraphics.fill(left, bottom - 1, right, bottom, UiPalette.accent());
+            guiGraphics.fill(left, top, left + 1, bottom, UiPalette.accent());
+            guiGraphics.fill(right - 1, top, right, bottom, UiPalette.accent());
         } else {
-            guiGraphics.fill(left, top, right, top + 1, BUTTON_BORDER_COLOR);
-            guiGraphics.fill(left, bottom - 1, right, bottom, BUTTON_BORDER_COLOR);
-            guiGraphics.fill(left, top, left + 1, bottom, BUTTON_BORDER_COLOR);
-            guiGraphics.fill(right - 1, top, right, bottom, BUTTON_BORDER_COLOR);
+            guiGraphics.fill(left, top, right, top + 1, UiPalette.buttonBorder());
+            guiGraphics.fill(left, bottom - 1, right, bottom, UiPalette.buttonBorder());
+            guiGraphics.fill(left, top, left + 1, bottom, UiPalette.buttonBorder());
+            guiGraphics.fill(right - 1, top, right, bottom, UiPalette.buttonBorder());
+        }
+        if (UiPalette.layered()) {
+            // A metal-capped wooden button: lit along the top and left, shadowed along the bottom and right.
+            guiGraphics.fill(left + 1, top + 1, right - 1, top + 2, UiPalette.layerLight());
+            guiGraphics.fill(left + 1, top + 1, left + 2, bottom - 1, UiPalette.layerLight());
+            guiGraphics.fill(left + 1, bottom - 2, right - 1, bottom - 1, UiPalette.layerDark());
+            guiGraphics.fill(right - 2, top + 1, right - 1, bottom - 1, UiPalette.layerDark());
         }
 
-        int textColor = active ? ACCENT_COLOR : BUTTON_TEXT_COLOR;
+        int textColor = active ? UiPalette.selectedText() : UiPalette.buttonText();
         guiGraphics.drawString(font, trimmed(font, label, width - 4), (left + right) / 2 - trimmedWidth(font, label, width - 4) / 2,
                 top + (BUTTON_HEIGHT - 8) / 2, textColor, false);
     }

@@ -24,11 +24,6 @@ public final class RelicButton {
     /** Gap between the crafting grid and the top of the button. */
     private static final int GAP_ABOVE = 4;
 
-    private static final int COLOR = 0xFF3A3A3A;
-    private static final int HOVER_COLOR = 0xFF4E4E4E;
-    private static final int BORDER_COLOR = 0xFF232323;
-    private static final int TEXT_COLOR = 0xFFE0E0E0;
-
     private static final String CURIOS_MOD_ID = "curios";
 
     private int x;
@@ -66,15 +61,28 @@ public final class RelicButton {
         }
 
         boolean hovered = this.isOver(mouseX, mouseY);
-        guiGraphics.fill(this.x, this.y, this.x + WIDTH, this.y + HEIGHT, BORDER_COLOR);
+        guiGraphics.fill(this.x, this.y, this.x + WIDTH, this.y + HEIGHT, UiPalette.buttonBorder());
         guiGraphics.fill(this.x + 1, this.y + 1, this.x + WIDTH - 1, this.y + HEIGHT - 1,
-                hovered ? HOVER_COLOR : COLOR);
+                hovered ? UiPalette.buttonHover() : UiPalette.button());
+        if (UiPalette.bevel()) {
+            guiGraphics.fill(this.x + 1, this.y + 1, this.x + WIDTH - 1, this.y + 2, UiPalette.panelHighlight());
+            guiGraphics.fill(this.x + 1, this.y + 1, this.x + 2, this.y + HEIGHT - 1, UiPalette.panelHighlight());
+            guiGraphics.fill(this.x + 1, this.y + HEIGHT - 2, this.x + WIDTH - 1, this.y + HEIGHT - 1,
+                    UiPalette.panelShadow());
+            guiGraphics.fill(this.x + WIDTH - 2, this.y + 1, this.x + WIDTH - 1, this.y + HEIGHT - 1,
+                    UiPalette.panelShadow());
+        }
+        if (UiPalette.layered()) {
+            guiGraphics.fill(this.x + 1, this.y + 1, this.x + WIDTH - 1, this.y + 2, UiPalette.layerLight());
+            guiGraphics.fill(this.x + 1, this.y + HEIGHT - 2, this.x + WIDTH - 1, this.y + HEIGHT - 1,
+                    UiPalette.layerDark());
+        }
 
         Component label = Component.translatable("creativewell.relic.open");
         int textWidth = font.width(label);
         guiGraphics.drawString(font, label,
                 this.x + (WIDTH - textWidth) / 2, this.y + (HEIGHT - font.lineHeight) / 2 + 1,
-                TEXT_COLOR, false);
+                UiPalette.buttonText(), false);
     }
 
     private boolean isOver(double mouseX, double mouseY) {

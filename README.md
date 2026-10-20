@@ -1,6 +1,6 @@
 # Creative well if you can
 
-NeoForge 1.21.1 · MIT · mod id `creativewell` · v0.1.0
+NeoForge 1.21.1 · MIT · mod id `creativewell` · v0.1.1
 
 ## English
 
@@ -12,6 +12,7 @@ Rewrites the creative-mode inventory screen for speed and comfort.
 - **Settings** — set the column count (including unlimited), and optionally "Cram JEI too!" so JEI follows the same density.
 - **Shift+click** behaviour — choose between "full stack to cursor" and "64 into backpack".
 - **JEI search link** — off, one-way (JEI → here) or both ways.
+- **Style** — switch between the dark modern look and a vanilla-like light grey one in the settings panel.
 - **Relics** button.
 
 ## 中文
@@ -24,6 +25,7 @@ Rewrites the creative-mode inventory screen for speed and comfort.
 - 设置项：列数设置（含无限列），并可勾选「连 JEI 一起塞满！」让 JEI 跟随相同密度。
 - Shift+点击行为：可选「整叠移到光标」或「64 个进背包」。
 - JEI 搜索联动：关闭 / 单向（JEI → 此处）/ 双向。
+- 风格：在设置面板里切换深色现代外观与类原版的浅灰外观。
 - **Relics** 按钮。
 
 ## Dependencies / 依赖
@@ -41,7 +43,7 @@ $env:JAVA_HOME='<path-to-jdk21>'; .\gradlew.bat build --console=plain -q
 JAVA_HOME=<path-to-jdk21> ./gradlew build
 ```
 
-Output jar: `build/libs/creativewell-0.1.0.jar`. 产物：`build/libs/creativewell-0.1.0.jar`。
+Output jar: `build/libs/creativewell-0.1.1.jar`. 产物：`build/libs/creativewell-0.1.1.jar`。
 
 ## License / 许可
 

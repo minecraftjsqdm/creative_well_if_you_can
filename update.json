@@ -1,10 +1,11 @@
 {
   "homepage": "https://github.com/minecraftjsqdm/creative_well_if_you_can",
   "promos": {
-    "1.21.1-latest": "0.1.0",
-    "1.21.1-recommended": "0.1.0"
+    "1.21.1-latest": "0.1.1",
+    "1.21.1-recommended": "0.1.1"
   },
   "1.21.1": {
-    "0.1.0": "Initial release. Rewrites the creative-mode inventory screen: dynamic grid sizing, a scrollable tab list on the left, and an always-available search bar."
+    "0.1.0": "Initial release. Rewrites the creative-mode inventory screen: dynamic grid sizing, a scrollable tab list on the left, and an always-available search bar.",
+    "0.1.1": "Adds a vanilla-like style that can be switched in the settings panel, and makes the \"Cram JEI too!\" mode fill the space to the left of the grid as well."
   }
 }

@@ -45,18 +45,7 @@ import net.minecraft.util.Unit;
  * backpack, hotbar, armor and offhand.</p>
  */
 public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPickerMenu> {
-    private static final int PANEL_COLOR = 0xF0101010;
-    private static final int BORDER_COLOR = 0xFF909090;
-    private static final int SLOT_COLOR = 0xFF202020;
-    private static final int SLOT_BORDER_COLOR = 0xFF383838;
-    private static final int SEARCH_FIELD_COLOR = 0xFF151515;
-    private static final int SEARCH_FIELD_FOCUS_COLOR = 0xFF606060;
-    private static final int TAB_BAR_COLOR = 0xFF2C2C2C;
-    private static final int SEPARATOR_COLOR = 0x60FFFFFF;
-    private static final int SCROLL_TRACK_COLOR = 0xFF151515;
-    private static final int SCROLL_THUMB_COLOR = 0xFF9A9A9A;
     private static final int SCROLL_THUMB_MIN_HEIGHT = 15;
-    private static final int ARROW_COLOR = 0xFFBFBFBF;
     /** A search that takes longer than this is logged, so the next "it froze" report comes with a number. */
     private static final long SLOW_SEARCH_MILLIS = 150L;
     /** The cross of the destroy slot, lifted pixel by pixel out of vanilla's {@code tab_inventory.png}. */
@@ -77,7 +66,7 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
     private final SettingsPanel settingsPanel = new SettingsPanel(this::onSettingsChanged);
 
     private CreativeGridLayout layout =
-            CreativeGridLayout.compute(320, 240, CreativeGridConfig.DEFAULT_MAX_COLUMNS, 0, 0);
+            CreativeGridLayout.compute(320, 240, CreativeGridConfig.DEFAULT_MAX_COLUMNS, 0, 0, false);
     /** Mirrors the search text so it survives a resize, which rebuilds the widgets through {@link #init()}. */
     private String query = "";
     /** Set when a setting changed; the rebuild is deferred to {@link #containerTick()} so nothing moves mid-render. */
@@ -130,7 +119,8 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
 
         JeiIntegration.Reserves reserves = JeiIntegration.reserve();
         this.layout = CreativeGridLayout.compute(
-                this.width, this.height, CreativeGridConfig.resolvedMaxColumns(), reserves.left(), reserves.right());
+                this.width, this.height, CreativeGridConfig.resolvedMaxColumns(),
+                reserves.left(), reserves.right(), CreativeGridConfig.ignoresJei());
         this.imageWidth = this.layout.panelWidth();
         this.imageHeight = this.layout.panelHeight();
         super.init();
@@ -230,6 +220,13 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
      */
     private void syncJeiSearch() {
         if (CreativeGridConfig.jeiLinkMode() == JeiLinkMode.OFF || !JeiIntegration.isLoaded()) {
+            return;
+        }
+
+        // While the player is typing, this field is the authority on its own text. Reading JEI back mid-word would
+        // overwrite the field with whatever JEI happens to hold at that moment and move the caret out from under
+        // them, so the copy only runs once the field has been left.
+        if (this.searchBar != null && this.searchBar.isFocused()) {
             return;
         }
 
@@ -463,9 +460,22 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        // The field keeps the keyboard while it is focused, so clicking anywhere else has to release it again.
+        // The field keeps the keyboard while it is focused, so clicking anywhere else has to release it again. The
+        // screen's own focus reference is cleared along with it, so the two cannot disagree about who owns the
+        // keyboard - a stale reference is what other mods look at when they decide whether to leave the IME on.
         if (this.searchBar != null && this.searchBar.isFocused() && !this.isOverSearchField(mouseX, mouseY)) {
             this.searchBar.unfocus();
+            this.setFocused(null);
+        }
+
+        // The field is focused by hand instead of through the widget loop. It sits in a recess a few pixels taller
+        // than the box itself, so clicks on the recess's edge would otherwise land on nothing, and the box has to be
+        // handed the keyboard on every click, not just the first one.
+        if (button == 0 && this.searchBar != null && this.isOverSearchField(mouseX, mouseY)) {
+            this.setFocused(this.searchBar.widget());
+            this.searchBar.widget().mouseClicked(mouseX, mouseY, button);
+            this.setDragging(true);
+            return true;
         }
 
         // The gear and its panel are drawn over the slots, so they get the click before anything underneath does.
@@ -768,15 +778,47 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         int x1 = x0 + this.imageWidth;
         int y1 = y0 + this.imageHeight;
 
-        guiGraphics.fill(x0, y0, x1, y1, PANEL_COLOR);
-        guiGraphics.fill(x0, y0, x1, y0 + 1, BORDER_COLOR);
-        guiGraphics.fill(x0, y1 - 1, x1, y1, BORDER_COLOR);
-        guiGraphics.fill(x0, y0, x0 + 1, y1, BORDER_COLOR);
-        guiGraphics.fill(x1 - 1, y0, x1, y1, BORDER_COLOR);
+        int edge;
+        if (UiPalette.layered()) {
+            // Create windows are stacked up out of layers: a dark outline, the cream frame, a dark seam, then a warm
+            // brown body whose top edge catches the light and whose bottom fades into shadow.
+            edge = 4;
+            guiGraphics.fill(x0, y0, x1, y1, UiPalette.panelShadow());
+            guiGraphics.fill(x0 + 1, y0 + 1, x1 - 1, y1 - 1, UiPalette.panelBorder());
+            guiGraphics.fill(x0 + 3, y0 + 3, x1 - 3, y1 - 3, UiPalette.panelShadow());
+            guiGraphics.fill(x0 + edge, y0 + edge, x1 - edge, y1 - edge, UiPalette.panel());
+            guiGraphics.fill(x0 + edge, y0 + edge, x1 - edge, y0 + edge + 1, UiPalette.panelHighlight());
+            int bodyTop = y0 + edge;
+            int bodyHeight = y1 - edge - bodyTop;
+            guiGraphics.fill(x0 + edge, bodyTop + 1, x1 - edge, bodyTop + bodyHeight / 8, UiPalette.layerLight());
+            // A soft top-lit gradient: six thin strips that fade into shadow towards the bottom keep the brown body
+            // from reading as one flat swatch of paint.
+            int bands = 6;
+            int bandHeight = Math.max(1, bodyHeight / bands);
+            for (int band = 1; band <= bands; band++) {
+                int alpha = 0x04 + band * 0x04;
+                guiGraphics.fill(x0 + edge, bodyTop + (band - 1) * bandHeight, x1 - edge,
+                        bodyTop + Math.min(bodyHeight, band * bandHeight), alpha << 24);
+            }
+            guiGraphics.fill(x0 + edge, y1 - edge - bodyHeight / 6, x1 - edge, y1 - edge, UiPalette.layerDark());
+        } else {
+            edge = 1;
+            guiGraphics.fill(x0, y0, x1, y1, UiPalette.panel());
+            guiGraphics.fill(x0, y0, x1, y0 + 1, UiPalette.panelBorder());
+            guiGraphics.fill(x0, y1 - 1, x1, y1, UiPalette.panelBorder());
+            guiGraphics.fill(x0, y0, x0 + 1, y1, UiPalette.panelBorder());
+            guiGraphics.fill(x1 - 1, y0, x1, y1, UiPalette.panelBorder());
+            if (UiPalette.bevel()) {
+                guiGraphics.fill(x0 + 1, y0 + 1, x1 - 1, y0 + 2, UiPalette.panelHighlight());
+                guiGraphics.fill(x0 + 1, y0 + 1, x0 + 2, y1 - 1, UiPalette.panelHighlight());
+                guiGraphics.fill(x0 + 1, y1 - 2, x1 - 1, y1 - 1, UiPalette.panelShadow());
+                guiGraphics.fill(x1 - 2, y0 + 1, x1 - 1, y1 - 1, UiPalette.panelShadow());
+            }
+        }
 
         // Left tab strip: the panel paints the recess, TabListPanel draws the buttons on top.
-        guiGraphics.fill(x0 + 1, y0 + 1, x0 + CreativeGridLayout.TAB_BAR_WIDTH, y1 - 1, TAB_BAR_COLOR);
-        guiGraphics.fill(x0 + CreativeGridLayout.TAB_BAR_WIDTH, y0 + 1, x0 + CreativeGridLayout.TAB_BAR_WIDTH + 1, y1 - 1, SEPARATOR_COLOR);
+        guiGraphics.fill(x0 + edge, y0 + edge, x0 + CreativeGridLayout.TAB_BAR_WIDTH, y1 - edge, UiPalette.tabBar());
+        guiGraphics.fill(x0 + CreativeGridLayout.TAB_BAR_WIDTH, y0 + edge, x0 + CreativeGridLayout.TAB_BAR_WIDTH + 1, y1 - edge, UiPalette.separator());
         this.hoveredTab = this.tabList.render(guiGraphics, this.font, mouseX, mouseY, selectedTab);
 
         // Search field recess; SearchBar draws its text on top of it.
@@ -784,17 +826,17 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         int searchTop = y0 + this.layout.searchY();
         int searchRight = searchLeft + this.layout.searchWidth();
         int searchFieldBottom = searchTop + CreativeGridLayout.SEARCH_BAR_HEIGHT;
-        guiGraphics.fill(searchLeft, searchTop, searchRight, searchFieldBottom, SEARCH_FIELD_COLOR);
+        guiGraphics.fill(searchLeft, searchTop, searchRight, searchFieldBottom, UiPalette.searchField());
         if (this.searchBar != null && this.searchBar.isFocused()) {
-            guiGraphics.fill(searchLeft, searchTop, searchRight, searchTop + 1, SEARCH_FIELD_FOCUS_COLOR);
-            guiGraphics.fill(searchLeft, searchFieldBottom - 1, searchRight, searchFieldBottom, SEARCH_FIELD_FOCUS_COLOR);
-            guiGraphics.fill(searchLeft, searchTop, searchLeft + 1, searchFieldBottom, SEARCH_FIELD_FOCUS_COLOR);
-            guiGraphics.fill(searchRight - 1, searchTop, searchRight, searchFieldBottom, SEARCH_FIELD_FOCUS_COLOR);
+            guiGraphics.fill(searchLeft, searchTop, searchRight, searchTop + 1, UiPalette.searchFocus());
+            guiGraphics.fill(searchLeft, searchFieldBottom - 1, searchRight, searchFieldBottom, UiPalette.searchFocus());
+            guiGraphics.fill(searchLeft, searchTop, searchLeft + 1, searchFieldBottom, UiPalette.searchFocus());
+            guiGraphics.fill(searchRight - 1, searchTop, searchRight, searchFieldBottom, UiPalette.searchFocus());
         }
 
         // Search bar strip separator.
         int searchBottom = y0 + CreativeGridLayout.SEARCH_BAR_HEIGHT + CreativeGridLayout.PADDING - 1;
-        guiGraphics.fill(x0 + CreativeGridLayout.TAB_BAR_WIDTH + 1, searchBottom, x1 - 1, searchBottom + 1, SEPARATOR_COLOR);
+        guiGraphics.fill(x0 + CreativeGridLayout.TAB_BAR_WIDTH + 1, searchBottom, x1 - edge, searchBottom + 1, UiPalette.separator());
 
         this.renderSlotFrames(guiGraphics, this.layout.gridX(), this.layout.gridY(), this.layout.columns(), this.layout.rows());
         this.renderSlotFrames(guiGraphics, this.layout.craftingX(), this.layout.craftingY(),
@@ -815,7 +857,7 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
 
         // Player area separator.
         int playerTop = y0 + this.layout.inventoryY() - CreativeGridLayout.PADDING;
-        guiGraphics.fill(x0 + CreativeGridLayout.TAB_BAR_WIDTH + 1, playerTop, x1 - 1, playerTop + 1, SEPARATOR_COLOR);
+        guiGraphics.fill(x0 + CreativeGridLayout.TAB_BAR_WIDTH + 1, playerTop, x1 - edge, playerTop + 1, UiPalette.separator());
 
         this.renderPlayerModel(guiGraphics, mouseX, mouseY);
         this.renderScrollbar(guiGraphics);
@@ -839,8 +881,20 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
             for (int column = 0; column < columns; column++) {
                 int x = this.leftPos + originX + column * CreativeGridLayout.CELL;
                 int y = this.topPos + originY + row * CreativeGridLayout.CELL;
-                guiGraphics.fill(x, y, x + 17, y + 17, SLOT_BORDER_COLOR);
-                guiGraphics.fill(x + 1, y + 1, x + 16, y + 16, SLOT_COLOR);
+                guiGraphics.fill(x, y, x + 17, y + 17, UiPalette.slotBorder());
+                guiGraphics.fill(x + 1, y + 1, x + 16, y + 16, UiPalette.slotFill());
+                if (UiPalette.bevel()) {
+                    // The vanilla slot is recessed: light on the bottom-right edge, dark on the top-left one.
+                    guiGraphics.fill(x + 1, y + 16, x + 17, y + 17, UiPalette.slotHighlight());
+                    guiGraphics.fill(x + 16, y + 1, x + 17, y + 16, UiPalette.slotHighlight());
+                }
+                if (UiPalette.layered()) {
+                    // A carved wooden well: shaded where the light does not reach, pale on the raised lip.
+                    guiGraphics.fill(x + 1, y + 1, x + 16, y + 2, UiPalette.slotEdgeDark());
+                    guiGraphics.fill(x + 1, y + 1, x + 2, y + 16, UiPalette.slotEdgeDark());
+                    guiGraphics.fill(x + 1, y + 15, x + 16, y + 16, UiPalette.slotEdgeLight());
+                    guiGraphics.fill(x + 15, y + 1, x + 16, y + 16, UiPalette.slotEdgeLight());
+                }
             }
         }
     }
@@ -851,10 +905,10 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
                 + CreativeGridLayout.CRAFT_GRID_SIZE * CreativeGridLayout.CELL;
         int centerY = this.topPos + this.layout.resultY() + 8;
 
-        guiGraphics.fill(gapLeft + 2, centerY - 1, gapLeft + 9, centerY + 1, ARROW_COLOR);
-        guiGraphics.fill(gapLeft + 7, centerY - 3, gapLeft + 9, centerY + 3, ARROW_COLOR);
-        guiGraphics.fill(gapLeft + 9, centerY - 2, gapLeft + 11, centerY + 2, ARROW_COLOR);
-        guiGraphics.fill(gapLeft + 11, centerY - 1, gapLeft + 13, centerY + 1, ARROW_COLOR);
+        guiGraphics.fill(gapLeft + 2, centerY - 1, gapLeft + 9, centerY + 1, UiPalette.arrow());
+        guiGraphics.fill(gapLeft + 7, centerY - 3, gapLeft + 9, centerY + 3, UiPalette.arrow());
+        guiGraphics.fill(gapLeft + 9, centerY - 2, gapLeft + 11, centerY + 2, UiPalette.arrow());
+        guiGraphics.fill(gapLeft + 11, centerY - 1, gapLeft + 13, centerY + 1, UiPalette.arrow());
     }
 
     private void renderScrollbar(GuiGraphics guiGraphics) {
@@ -862,7 +916,7 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         int trackY = this.topPos + this.layout.scrollbarY();
         int trackWidth = CreativeGridLayout.SCROLLBAR_WIDTH;
         int trackHeight = this.layout.scrollbarHeight();
-        guiGraphics.fill(trackX, trackY, trackX + trackWidth, trackY + trackHeight, SCROLL_TRACK_COLOR);
+        guiGraphics.fill(trackX, trackY, trackX + trackWidth, trackY + trackHeight, UiPalette.scrollTrack());
 
         if (!this.menu.canScroll()) {
             return;
@@ -872,7 +926,11 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         int totalRows = this.menu.calculateRowCount() + visibleRows;
         int thumbHeight = Math.max(SCROLL_THUMB_MIN_HEIGHT, trackHeight * visibleRows / totalRows);
         int thumbY = trackY + (int) (this.menu.scrollOffs() * (float) (trackHeight - thumbHeight));
-        guiGraphics.fill(trackX + 1, thumbY, trackX + trackWidth - 1, thumbY + thumbHeight, SCROLL_THUMB_COLOR);
+        guiGraphics.fill(trackX + 1, thumbY, trackX + trackWidth - 1, thumbY + thumbHeight, UiPalette.scrollThumb());
+        if (UiPalette.layered()) {
+            guiGraphics.fill(trackX + 1, thumbY, trackX + trackWidth - 1, thumbY + 1, UiPalette.layerLight());
+            guiGraphics.fill(trackX + 1, thumbY + thumbHeight - 1, trackX + trackWidth - 1, thumbY + thumbHeight, UiPalette.layerDark());
+        }
     }
 
     @Override
@@ -883,7 +941,14 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         // Vanilla asks for the hovered slot's tooltip from its own render() override, which this screen does not
         // inherit; without this call the item information never appears. The call guards itself: no tooltip while
         // something is carried, and none unless a slot with a stack is hovered.
-        this.renderTooltip(guiGraphics, mouseX, mouseY);
+        //
+        // The settings panel is drawn over the grid, so a slot hidden behind it can still be the hovered one. Its
+        // tooltip is then submitted here and the panel is painted on top at the same depth, which lets the two blit
+        // over one another. Suppressing the item tooltip while the panel is open is also what vanilla does when a
+        // dialog covers the slots, and the two tooltips below already take the same guard.
+        if (!this.settingsPanel.isOpen()) {
+            this.renderTooltip(guiGraphics, mouseX, mouseY);
+        }
 
         // Drawn last so the panel covers the slots, the carried stack and the item tooltip underneath it.
         //

@@ -46,6 +46,18 @@ public final class CreativeGridConfig {
         TWO_WAY
     }
 
+    /** Which look the picker uses. */
+    public enum Style {
+        /** Dark, flat panels. */
+        MODERN,
+        /** Light grey panels with bevelled slots, like the vanilla inventory. */
+        VANILLA,
+        /** Slate blue-grey panels with teal accents, like Applied Energistics 2 terminals. */
+        AE2,
+        /** Warm brown panels with brass accents, like Create's screens. */
+        CREATE
+    }
+
     /** Slider lower bound; the picker grid never goes below one vanilla row either. */
     public static final int MIN_COLUMNS = 9;
     /** Slider upper bound. */
@@ -60,6 +72,7 @@ public final class CreativeGridConfig {
     private static final ModConfigSpec.EnumValue<ShiftClickAction> SHIFT_CLICK_ACTION;
     private static final ModConfigSpec.EnumValue<SearchShareMode> SEARCH_SHARE_MODE;
     private static final ModConfigSpec.EnumValue<JeiLinkMode> JEI_LINK_MODE;
+    private static final ModConfigSpec.EnumValue<Style> STYLE;
 
     static {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
@@ -86,6 +99,12 @@ public final class CreativeGridConfig {
                         "ONE_WAY copies JEI's text into this screen.",
                         "TWO_WAY keeps both in sync.")
                 .defineEnum("jeiLinkMode", JeiLinkMode.OFF);
+        STYLE = builder
+                .comment("MODERN is the dark flat panel.",
+                        "VANILLA is the light grey look with bevelled slots.",
+                        "AE2 is the pale grey-violet terminal look with blue-grey slots.",
+                        "CREATE is the dark chocolate window with cream panels and brass accents.")
+                .defineEnum("style", Style.MODERN);
         builder.pop();
         SPEC = builder.build();
     }
@@ -131,6 +150,19 @@ public final class CreativeGridConfig {
 
     public static void setJeiLinkMode(JeiLinkMode mode) {
         JEI_LINK_MODE.set(mode);
+    }
+
+    public static Style style() {
+        return STYLE.get();
+    }
+
+    public static void setStyle(Style style) {
+        STYLE.set(style);
+    }
+
+    /** True when the picker should use the light vanilla-like palette. */
+    public static boolean isVanillaStyle() {
+        return style() == Style.VANILLA;
     }
 
     /** The cap to hand to the layout: unbounded modes report {@link Integer#MAX_VALUE}. */

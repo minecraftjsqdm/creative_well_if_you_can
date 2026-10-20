@@ -131,31 +131,42 @@ public final class CreativeGridLayout {
      * Fits the panel into the room that is left between the two strips JEI reserves, {@code jeiLeft} and
      * {@code jeiRight}.
      *
-     * <p>The player area needs {@link #PLAYER_BAND_WIDTH} pixels whatever the column count is, so the panel is
-     * never narrower than that band: with a small window the panel keeps the player area intact and JEI is the
-     * one that gets squeezed (the screen hands JEI the panel rectangle as an exclusion area). The band is also
-     * anchored to the middle of the screen, so the player area stays centred for every column count.</p>
+     * <p>The player area needs {@link #PLAYER_BAND_WIDTH} pixels whatever the column count is, so the content
+     * block is never narrower than that band: with a small window the panel keeps the player area intact and JEI
+     * is the one that gets squeezed (the screen hands JEI the panel rectangle as an exclusion area). The grid
+     * and the player band are both centred inside the content block, so a narrow grid does not hug the tab bar
+     * and a wide grid does not push the player area against the left edge.</p>
+     *
+     * <p>{@code ignoreJei} is the "cram JEI too" mode: the panel then starts at the left margin and takes every
+     * pixel up to the right margin, so the extra columns grow into the space JEI would have kept in its left
+     * column instead of only pushing the right edge outwards.</p>
      */
     public static CreativeGridLayout compute(
-            int screenWidth, int screenHeight, int maxColumns, int jeiLeft, int jeiRight) {
+            int screenWidth, int screenHeight, int maxColumns, int jeiLeft, int jeiRight, boolean ignoreJei) {
         int availableHeight = Math.max(0, screenHeight - MARGIN * 2);
 
-        int gridX = TAB_BAR_WIDTH + PADDING;
+        int gridLeft = TAB_BAR_WIDTH + PADDING;
         int gridY = SEARCH_BAR_HEIGHT + PADDING;
 
-        // The player band starts at gridX, so its centre sits at gridX + PLAYER_BAND_WIDTH / 2. Moving the panel
-        // so that centre lands on the middle of the screen centres the player area for every column count.
-        int bandCentre = gridX + PLAYER_BAND_WIDTH / 2;
-        int panelX = Math.max(MARGIN + jeiLeft, screenWidth / 2 - bandCentre);
+        int roomLeft = MARGIN + (ignoreJei ? 0 : jeiLeft);
+        int roomRight = screenWidth - MARGIN - (ignoreJei ? 0 : jeiRight);
+        int roomWidth = Math.max(0, roomRight - roomLeft);
 
-        int roomRight = screenWidth - MARGIN - jeiRight;
-        int roomForGrid = roomRight - panelX - gridX - PADDING - SCROLLBAR_WIDTH;
+        int roomForGrid = roomWidth - gridLeft - PADDING - SCROLLBAR_WIDTH;
         int wanted = Math.max(roomForGrid, PLAYER_BAND_WIDTH);
         int columns = Mth.clamp(wanted / CELL, MIN_COLUMNS, Math.max(MIN_COLUMNS, maxColumns));
 
         // The content block spans the grid plus its scroll track, but never less than the player band.
-        int contentWidth = Math.max(columns * CELL + PADDING + SCROLLBAR_WIDTH, PLAYER_BAND_WIDTH);
-        int panelWidth = gridX + contentWidth + PADDING;
+        int gridBlockWidth = columns * CELL + PADDING + SCROLLBAR_WIDTH;
+        int contentWidth = Math.max(gridBlockWidth, PLAYER_BAND_WIDTH);
+        int panelWidth = gridLeft + contentWidth + PADDING;
+
+        // Centre the content block on the screen so the player band underneath it stays centred too; clamping to
+        // roomLeft only kicks in when the panel is too wide for the room and has to lean right.
+        int panelX = ignoreJei ? MARGIN : Math.max(roomLeft, screenWidth / 2 - gridLeft - contentWidth / 2);
+
+        // The grid never hugs the tab bar when the content block is wider than the grid itself.
+        int gridX = gridLeft + (contentWidth - gridBlockWidth) / 2;
 
         int gridAreaHeight = availableHeight - SEARCH_BAR_HEIGHT - PLAYER_AREA_HEIGHT - PADDING * 2;
         int rows = Math.max(1, gridAreaHeight / CELL);
@@ -163,9 +174,11 @@ public final class CreativeGridLayout {
         int panelY = MARGIN + Math.max(0, (availableHeight - panelHeight) / 2);
 
         // The player area is one row band: the player model, 3x3 crafting grid -> arrow -> result, then the
-        // backpack, then the armor block with the offhand slot underneath it.
+        // backpack, then the armor block with the offhand slot underneath it. The band is centred in the content
+        // block, so it stays centred under a wide grid and does not hug the tab bar under a narrow one.
+        int bandX = gridLeft + (contentWidth - PLAYER_BAND_WIDTH) / 2;
         int inventoryY = gridY + rows * CELL + PADDING + 6;
-        int craftingX = gridX + AVATAR_WIDTH + AVATAR_GAP;
+        int craftingX = bandX + AVATAR_WIDTH + AVATAR_GAP;
         int craftingY = inventoryY;
         int resultX = craftingX + CRAFT_GRID_SIZE * CELL + CRAFT_RESULT_GAP;
         int resultY = craftingY;
@@ -183,17 +196,17 @@ public final class CreativeGridLayout {
         int destroyX = armorX;
         int destroyY = offhandY + CELL + PADDING;
 
-        int avatarX = gridX;
+        int avatarX = bandX;
         int avatarY = inventoryY;
 
         // The gear shares the search strip with the field and sits against the content block's right edge.
         int searchWidth = contentWidth - GEAR_SIZE - GEAR_GAP;
-        int gearX = gridX + contentWidth - GEAR_SIZE;
+        int gearX = gridLeft + contentWidth - GEAR_SIZE;
         int gearY = PADDING - 1;
 
         return new CreativeGridLayout(
                 panelX, panelY, panelWidth, panelHeight, columns, rows,
-                gridX, gridY, gridX, PADDING - 1, searchWidth,
+                gridX, gridY, gridLeft, PADDING - 1, searchWidth,
                 gridX + columns * CELL + PADDING, gridY, rows * CELL,
                 inventoryX, inventoryY, hotbarX, hotbarY,
                 armorX, armorY, offhandX, offhandY,
