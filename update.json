@@ -6,6 +6,6 @@
   },
   "1.21.1": {
     "0.1.0": "Initial release. Rewrites the creative-mode inventory screen: dynamic grid sizing, a scrollable tab list on the left, and an always-available search bar.",
-    "0.1.1": "Adds a vanilla-like style that can be switched in the settings panel, and makes the \"Cram JEI too!\" mode fill the space to the left of the grid as well."
+    "0.1.1": "添加了3种新的UI风格：类原版、AE2、机械动力，可以在设置窗口切换；修复了悬浮提示可能和设置窗口冲突的问题；修复了显示列数调到最高时没有占满全屏的问题；调整了显示列数最高档的名字。"
   }
 }
