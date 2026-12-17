@@ -27,7 +27,7 @@ import net.minecraft.util.Mth;
  */
 public final class SettingsPanel {
     private static final int PANEL_WIDTH = 240;
-    private static final int PANEL_HEIGHT = 181;
+    private static final int PANEL_HEIGHT = 210;
     private static final int INSET = 6;
     private static final int CONTENT_WIDTH = PANEL_WIDTH - INSET * 2;
     private static final int BUTTON_HEIGHT = 14;
@@ -48,6 +48,8 @@ public final class SettingsPanel {
     private static final int STYLE_LABEL_Y = 132;
     private static final int STYLE_ROW_Y = 143;
     private static final int STYLE_ROW2_Y = STYLE_ROW_Y + BUTTON_HEIGHT + 4;
+    private static final int LAYOUT_LABEL_Y = STYLE_ROW2_Y + BUTTON_HEIGHT + 4;
+    private static final int LAYOUT_ROW_Y = LAYOUT_LABEL_Y + 11;
 
     /** One slider stop per column count, then the two uncapped modes. */
     private static final int BOUNDED_STOPS = CreativeGridConfig.MAX_COLUMNS - CreativeGridConfig.MIN_COLUMNS + 1;
@@ -74,6 +76,10 @@ public final class SettingsPanel {
     private static final Component STYLE_VANILLA = Component.translatable("creativewell.settings.style.vanilla");
     private static final Component STYLE_AE2 = Component.translatable("creativewell.settings.style.ae2");
     private static final Component STYLE_CREATE = Component.translatable("creativewell.settings.style.create");
+    private static final Component LAYOUT_LABEL = Component.translatable("creativewell.settings.layout.label");
+    private static final Component HIDE_CRAFTING = Component.translatable("creativewell.settings.layout.hideCrafting");
+    private static final Component HIDE_PAPER_DOLL = Component.translatable("creativewell.settings.layout.hidePaperDoll");
+    private static final Component HIDE_INVENTORY = Component.translatable("creativewell.settings.layout.hideInventory");
 
     private final Runnable onChanged;
 
@@ -84,6 +90,10 @@ public final class SettingsPanel {
     private boolean open;
     private boolean draggingSlider;
     private int pendingStop;
+    /** 0 closed, 1 fully open; eased towards the target every frame so the panel slides and fades. */
+    private float openness;
+    private long lastFrameMillis;
+    private float gearHover;
 
     public SettingsPanel(Runnable onChanged) {
         this.onChanged = onChanged;
@@ -186,6 +196,12 @@ public final class SettingsPanel {
             applyStyle(Style.AE2);
         } else if (this.isOverRow(mouseX, mouseY, STYLE_ROW2_Y, 1, PAIR_WIDTH)) {
             applyStyle(Style.CREATE);
+        } else if (this.isOverTriple(mouseX, mouseY, LAYOUT_ROW_Y, 0)) {
+            applyHideCrafting(!CreativeGridConfig.hideCrafting());
+        } else if (this.isOverTriple(mouseX, mouseY, LAYOUT_ROW_Y, 1)) {
+            applyHidePaperDoll(!CreativeGridConfig.hidePaperDoll());
+        } else if (this.isOverTriple(mouseX, mouseY, LAYOUT_ROW_Y, 2)) {
+            applyHideInventory(!CreativeGridConfig.hideInventory());
         }
 
         return true;
@@ -248,6 +264,21 @@ public final class SettingsPanel {
         commit();
     }
 
+    private void applyHideCrafting(boolean value) {
+        CreativeGridConfig.setHideCrafting(value);
+        commit();
+    }
+
+    private void applyHidePaperDoll(boolean value) {
+        CreativeGridConfig.setHidePaperDoll(value);
+        commit();
+    }
+
+    private void applyHideInventory(boolean value) {
+        CreativeGridConfig.setHideInventory(value);
+        commit();
+    }
+
     private void commit() {
         CreativeGridConfig.save();
         this.onChanged.run();
@@ -285,10 +316,29 @@ public final class SettingsPanel {
 
     /** Draws the gear always and the panel on top of everything else while it is open. */
     public void render(GuiGraphics guiGraphics, Font font, int mouseX, int mouseY) {
+        long now = net.minecraft.Util.getMillis();
+        boolean gearOver = mouseX >= this.gearX && mouseX < this.gearX + CreativeGridLayout.GEAR_SIZE
+                && mouseY >= this.gearY && mouseY < this.gearY + CreativeGridLayout.GEAR_SIZE;
+        this.gearHover = UiAnimation.smoothTowards(this.gearHover, gearOver ? 1F : 0F, now,
+                this.lastFrameMillis, 55F);
+        this.openness = UiAnimation.smoothTowards(this.openness, this.open ? 1F : 0F, now,
+                this.lastFrameMillis, 45F);
+        this.lastFrameMillis = now;
         this.renderGear(guiGraphics, mouseX, mouseY);
-        if (!this.open) {
+        if (this.openness <= 0.01F) {
             return;
         }
+
+        float eased = UiAnimation.easeOutCubic(Mth.clamp(this.openness, 0F, 1F));
+        int fade = (int) (255 * eased);
+        guiGraphics.pose().pushPose();
+        int centerX = this.panelX + PANEL_WIDTH / 2;
+        int centerY = this.panelY + PANEL_HEIGHT / 2;
+        float scale = 0.94F + 0.06F * eased;
+        guiGraphics.pose().translate(centerX, centerY, 0);
+        guiGraphics.pose().scale(scale, scale, 1F);
+        guiGraphics.pose().translate(-centerX, -centerY, 0);
+        guiGraphics.pose().translate(0, (1F - eased) * 6F, 0);
 
         int x0 = this.panelX;
         int y0 = this.panelY;
@@ -354,6 +404,22 @@ public final class SettingsPanel {
                 style == Style.AE2, mouseX, mouseY, STYLE_AE2);
         this.renderButton(guiGraphics, font, INSET + PAIR_WIDTH + 4, STYLE_ROW2_Y, PAIR_WIDTH,
                 style == Style.CREATE, mouseX, mouseY, STYLE_CREATE);
+
+        guiGraphics.drawString(font, LAYOUT_LABEL, x0 + INSET, y0 + LAYOUT_LABEL_Y, UiPalette.text(), false);
+        this.renderTriple(guiGraphics, font, LAYOUT_ROW_Y, 0,
+                CreativeGridConfig.hideCrafting(), mouseX, mouseY, HIDE_CRAFTING);
+        this.renderTriple(guiGraphics, font, LAYOUT_ROW_Y, 1,
+                CreativeGridConfig.hidePaperDoll(), mouseX, mouseY, HIDE_PAPER_DOLL);
+        this.renderTriple(guiGraphics, font, LAYOUT_ROW_Y, 2,
+                CreativeGridConfig.hideInventory(), mouseX, mouseY, HIDE_INVENTORY);
+
+        // Fade-in illusion: a panel-coloured veil thins out as the panel opens, hiding the content underneath.
+        int veil = (int) (255 * (1F - eased));
+        if (veil > 0) {
+            guiGraphics.fill(x0, y0, x1, y1, (veil << 24) | (UiPalette.panel() & 0x00FFFFFF));
+        }
+
+        guiGraphics.pose().popPose();
     }
 
     /** The setting the slider currently stands for: the live value while dragging, the stored value otherwise. */
@@ -382,9 +448,7 @@ public final class SettingsPanel {
     }
 
     private void renderGear(GuiGraphics guiGraphics, int mouseX, int mouseY) {
-        boolean hovered = mouseX >= this.gearX && mouseX < this.gearX + CreativeGridLayout.GEAR_SIZE
-                && mouseY >= this.gearY && mouseY < this.gearY + CreativeGridLayout.GEAR_SIZE;
-        int color = hovered ? UiPalette.gearHover() : UiPalette.gear();
+        int color = UiAnimation.lerpColor(UiPalette.gear(), UiPalette.gearHover(), this.gearHover);
         int centerX = this.gearX + CreativeGridLayout.GEAR_SIZE / 2;
         int centerY = this.gearY + CreativeGridLayout.GEAR_SIZE / 2;
 

@@ -54,8 +54,18 @@ public final class TabListPanel {
     /** How many leading tabs never scroll; they keep their place at the top of the strip. */
     private int pinnedCount;
     private int scroll;
+    private float smoothScroll;
+    private long lastFrameMillis;
+    private float hoverProgress;
+    @Nullable
+    private CreativeModeTab hoveredTab;
+    private float accentY = -1F;
 
     private boolean dragging;
+
+    private int displayedScroll() {
+        return Math.round(this.smoothScroll);
+    }
 
     /**
      * Rebuilds the displayed tab list. Catches mods that register their tab after the first screen open, and drops
@@ -197,7 +207,7 @@ public final class TabListPanel {
         if (offset < this.pinnedHeight()) {
             index = offset / BUTTON_HEIGHT;
         } else {
-            index = this.pinnedCount + (offset - this.pinnedHeight() + this.scroll) / BUTTON_HEIGHT;
+            index = this.pinnedCount + (offset - this.pinnedHeight() + this.displayedScroll()) / BUTTON_HEIGHT;
         }
         return index >= 0 && index < this.tabs.size() ? this.tabs.get(index) : null;
     }
@@ -271,14 +281,47 @@ public final class TabListPanel {
      */
     @Nullable
     public CreativeModeTab render(GuiGraphics guiGraphics, Font font, int mouseX, int mouseY, CreativeModeTab selectedTab) {
+        long now = Util.getMillis();
+        long previousFrame = this.lastFrameMillis;
+        this.smoothScroll = UiAnimation.smoothTowards(this.smoothScroll, this.scroll, now, previousFrame, 55F);
         CreativeModeTab hovered = this.tabAt(mouseX, mouseY);
+        boolean hoverChanged = hovered != this.hoveredTab;
+        if (hoverChanged) {
+            this.hoveredTab = hovered;
+            this.hoverProgress = 0F;
+        }
+        this.hoverProgress = UiAnimation.smoothTowards(this.hoverProgress, hovered != null ? 1F : 0F, now,
+                previousFrame, 35F);
+
+        int accentTarget = -1;
+        int selectedIndex = this.tabs.indexOf(selectedTab);
+        if (selectedIndex >= 0) {
+            boolean pinned = selectedIndex < this.pinnedCount;
+            int areaTop = pinned ? this.listTop : this.scrollTop();
+            int top = pinned
+                    ? this.listTop + selectedIndex * BUTTON_HEIGHT
+                    : this.scrollTop() + (selectedIndex - this.pinnedCount) * BUTTON_HEIGHT - this.displayedScroll();
+            if (top + BUTTON_HEIGHT > areaTop && top < this.listBottom) {
+                accentTarget = top;
+            }
+        }
+        if (accentTarget >= 0) {
+            if (this.accentY < 0F) {
+                this.accentY = accentTarget;
+            } else {
+                this.accentY = UiAnimation.smoothTowards(this.accentY, accentTarget, now, previousFrame, 45F);
+            }
+        } else {
+            this.accentY = -1F;
+        }
+        this.lastFrameMillis = now;
 
         for (int index = 0; index < this.tabs.size(); index++) {
             boolean pinned = index < this.pinnedCount;
             int areaTop = pinned ? this.listTop : this.scrollTop();
             int buttonTop = pinned
                     ? this.listTop + index * BUTTON_HEIGHT
-                    : this.scrollTop() + (index - this.pinnedCount) * BUTTON_HEIGHT - this.scroll;
+                    : this.scrollTop() + (index - this.pinnedCount) * BUTTON_HEIGHT - this.displayedScroll();
             int buttonBottom = buttonTop + BUTTON_HEIGHT;
             if (buttonBottom <= areaTop || buttonTop >= this.listBottom) {
                 continue;
@@ -286,7 +329,9 @@ public final class TabListPanel {
 
             CreativeModeTab tab = this.tabs.get(index);
             boolean selected = tab == selectedTab;
-            int color = selected ? UiPalette.buttonSelected() : tab == hovered ? UiPalette.buttonHover() : UiPalette.button();
+            int color = selected ? UiPalette.buttonSelected()
+                    : UiAnimation.lerpColor(UiPalette.button(), UiPalette.buttonHover(),
+                            tab == hovered ? this.hoverProgress : 0F);
 
             int x0 = this.leftPos + BUTTON_LEFT_INSET;
             int x1 = x0 + BUTTON_WIDTH;
@@ -317,9 +362,15 @@ public final class TabListPanel {
 
             this.renderCaption(guiGraphics, font, tab, x0, x1, buttonTop, areaTop);
 
-            // Painted last so the scrolling caption cannot run over it.
-            if (selected) {
-                guiGraphics.fill(x0 + 1, y0 + 1, x0 + 3, y1 - 1, UiPalette.accent());
+        }
+
+        // Sliding accent bar for the selected tab, painted last so captions cannot cover it.
+        if (this.accentY >= 0F) {
+            int top = Math.max(this.listTop + 1, Math.round(this.accentY) + 1);
+            int bottom = Math.min(this.listBottom - 1, Math.round(this.accentY) + BUTTON_HEIGHT - 1);
+            if (top < bottom) {
+                guiGraphics.fill(this.leftPos + BUTTON_LEFT_INSET + 1, top,
+                        this.leftPos + BUTTON_LEFT_INSET + 3, bottom, UiPalette.accent());
             }
         }
 

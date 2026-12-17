@@ -62,6 +62,12 @@ public class CreativeItemPickerMenu extends AbstractContainerMenu {
     private int columns = CreativeGridLayout.MIN_COLUMNS;
     private int rows = 5;
     private float scrollOffs;
+    /** Grid slots currently in the menu, in container-index order, for the common items page. */
+    private final java.util.List<Slot> gridSlots = new java.util.ArrayList<>();
+    private int gridOriginX;
+    private int gridOriginY;
+    /** True while the explicit-coordinate common items page owns the grid slots. */
+    private boolean commonMode;
 
     public CreativeItemPickerMenu(Player player) {
         super(null, 0);
@@ -102,43 +108,135 @@ public class CreativeItemPickerMenu extends AbstractContainerMenu {
      * includes window resizes, because the number of visible slots may have changed.
      */
     public void applyLayout(CreativeGridLayout layout) {
+        this.rebuild(layout, null, null, null);
+    }
+
+    /**
+     * Rebuilds the menu for the common items page: {@code stacks} become the creative grid slots at the explicit
+     * panel-relative coordinates {@code xs}/{@code ys}, one slot per visible entry. The player slots keep their
+     * usual 0..45 indices.
+     */
+    public void applyCommonLayout(CreativeGridLayout layout, java.util.List<ItemStack> stacks, int[] xs, int[] ys) {
+        this.rebuild(layout, stacks, xs, ys);
+    }
+
+    /** Moves the common-page slots as the page scrolls; off-screen coordinates hide a slot without removing it. */
+    public void updateCommonSlotPositions(int[] xs, int[] ys) {
+        for (int i = 0; i < this.gridSlots.size() && i < xs.length; i++) {
+            Slot slot = this.gridSlots.get(i);
+            setSlotPosition(slot, xs[i], ys[i]);
+        }
+    }
+
+    /** Whether {@code slot} is one of the main item grid slots. */
+    public boolean isGridSlot(Slot slot) {
+        return this.gridSlots.contains(slot);
+    }
+
+    /** Shifts the main-grid slots vertically while the smooth scroll slide eases back to zero. */
+    public void setGridOffset(int offsetY) {
+        if (this.commonMode) {
+            return;
+        }
+        for (int row = 0; row < this.rows; row++) {
+            for (int column = 0; column < this.columns; column++) {
+                int index = column + row * this.columns;
+                if (index >= this.gridSlots.size()) {
+                    break;
+                }
+                setSlotPosition(this.gridSlots.get(index), this.gridOriginX + column * CreativeGridLayout.CELL,
+                        this.gridOriginY + row * CreativeGridLayout.CELL + offsetY);
+            }
+        }
+    }
+
+    /** {@code Slot.x}/{@code Slot.y} are final in 1.21.1, so moving a slot needs reflection. */
+    private static final java.lang.reflect.Field SLOT_X = slotField("x");
+    private static final java.lang.reflect.Field SLOT_Y = slotField("y");
+
+    private static java.lang.reflect.Field slotField(String name) {
+        try {
+            java.lang.reflect.Field field = Slot.class.getDeclaredField(name);
+            field.setAccessible(true);
+            return field;
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Slot." + name + " not found", e);
+        }
+    }
+
+    private static void setSlotPosition(Slot slot, int x, int y) {
+        try {
+            SLOT_X.setInt(slot, x);
+            SLOT_Y.setInt(slot, y);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException("Could not move slot", e);
+        }
+    }
+
+    public boolean commonMode() {
+        return this.commonMode;
+    }
+
+    private void rebuild(CreativeGridLayout layout, @Nullable java.util.List<ItemStack> commonStacks,
+            @Nullable int[] xs, @Nullable int[] ys) {
         this.columns = layout.columns();
         this.rows = layout.rows();
-        this.container = new SimpleContainer(this.columns * this.rows);
+        this.gridOriginX = layout.gridX();
+        this.gridOriginY = layout.gridY();
+        this.commonMode = commonStacks != null;
+        this.gridSlots.clear();
         this.slots.clear();
 
         // Player slots come first so that their indices stay identical to InventoryMenu's.
         this.addPlayerSlots(layout);
 
-        int gridX = layout.gridX();
-        int gridY = layout.gridY();
-        for (int row = 0; row < this.rows; row++) {
-            for (int column = 0; column < this.columns; column++) {
-                this.addSlot(new CreativeSlot(
-                        this.container,
-                        column + row * this.columns,
-                        gridX + column * CreativeGridLayout.CELL,
-                        gridY + row * CreativeGridLayout.CELL));
+        if (this.commonMode) {
+            this.container = new SimpleContainer(commonStacks.size());
+            for (int i = 0; i < commonStacks.size(); i++) {
+                this.container.setItem(i, commonStacks.get(i));
+                int x = xs != null && i < xs.length ? xs[i] : OFFSCREEN;
+                int y = ys != null && i < ys.length ? ys[i] : OFFSCREEN;
+                CreativeSlot slot = new CreativeSlot(this.container, i, x, y);
+                this.gridSlots.add(slot);
+                this.addSlot(slot);
+            }
+        } else {
+            this.container = new SimpleContainer(this.columns * this.rows);
+            int gridX = layout.gridX();
+            int gridY = layout.gridY();
+            for (int row = 0; row < this.rows; row++) {
+                for (int column = 0; column < this.columns; column++) {
+                    CreativeSlot slot = new CreativeSlot(
+                            this.container,
+                            column + row * this.columns,
+                            gridX + column * CreativeGridLayout.CELL,
+                            gridY + row * CreativeGridLayout.CELL);
+                    this.gridSlots.add(slot);
+                    this.addSlot(slot);
+                }
             }
         }
 
         // The crafting block sits at the end so that the player slot indices above stay untouched.
+        boolean showCrafting = layout.showCrafting();
         int craftingX = layout.craftingX();
         int craftingY = layout.craftingY();
         for (int index = 0; index < CraftingArea.SIZE * CraftingArea.SIZE; index++) {
-            this.addSlot(new Slot(
-                    this.craftingArea.input(),
-                    index,
-                    craftingX + index % CraftingArea.SIZE * CreativeGridLayout.CELL,
-                    craftingY + index / CraftingArea.SIZE * CreativeGridLayout.CELL));
+            int x = showCrafting ? craftingX + index % CraftingArea.SIZE * CreativeGridLayout.CELL : OFFSCREEN;
+            int y = showCrafting ? craftingY + index / CraftingArea.SIZE * CreativeGridLayout.CELL : OFFSCREEN;
+            this.addSlot(new Slot(this.craftingArea.input(), index, x, y));
         }
-        this.addSlot(new ResultSlot(this.craftingArea.resultContainer(), 0, layout.resultX(), layout.resultY()));
+        this.addSlot(new ResultSlot(this.craftingArea.resultContainer(), 0,
+                showCrafting ? layout.resultX() : OFFSCREEN,
+                showCrafting ? layout.resultY() : OFFSCREEN));
 
         // Appended last, after every player slot, so the 0..45 player indices above are unaffected.
         this.destroySlot = new DestroySlot(layout.destroyX(), layout.destroyY());
         this.addSlot(this.destroySlot);
 
-        this.scrollTo(this.scrollOffs);
+        if (!this.commonMode) {
+            this.scrollTo(this.scrollOffs);
+        }
     }
 
     /**
@@ -147,23 +245,24 @@ public class CreativeItemPickerMenu extends AbstractContainerMenu {
      * crafting area is a separate client-only concern.
      */
     private void addPlayerSlots(CreativeGridLayout layout) {
+        boolean showInventory = layout.showInventory();
         for (int index = 0; index < PLAYER_SLOT_COUNT; index++) {
             int x;
             int y;
             if (index >= 5 && index < 9) {
                 // Armor, laid out as the usual 2x2 block: helmet/chestplate on top, leggings/boots below.
                 int offset = index - 5;
-                x = layout.armorX() + offset % 2 * CreativeGridLayout.CELL;
-                y = layout.armorY() + offset / 2 * CreativeGridLayout.CELL;
+                x = showInventory ? layout.armorX() + offset % 2 * CreativeGridLayout.CELL : OFFSCREEN;
+                y = showInventory ? layout.armorY() + offset / 2 * CreativeGridLayout.CELL : OFFSCREEN;
             } else if (index >= 9 && index < HOTBAR_SLOT_INDEX) {
-                x = layout.inventoryX() + (index - 9) % 9 * CreativeGridLayout.CELL;
-                y = layout.inventoryY() + (index - 9) / 9 * CreativeGridLayout.CELL;
+                x = showInventory ? layout.inventoryX() + (index - 9) % 9 * CreativeGridLayout.CELL : OFFSCREEN;
+                y = showInventory ? layout.inventoryY() + (index - 9) / 9 * CreativeGridLayout.CELL : OFFSCREEN;
             } else if (index >= HOTBAR_SLOT_INDEX && index < OFFHAND_SLOT_INDEX) {
                 x = layout.hotbarX() + (index - HOTBAR_SLOT_INDEX) * CreativeGridLayout.CELL;
                 y = layout.hotbarY();
             } else if (index == OFFHAND_SLOT_INDEX) {
-                x = layout.offhandX();
-                y = layout.offhandY();
+                x = showInventory ? layout.offhandX() : OFFSCREEN;
+                y = showInventory ? layout.offhandY() : OFFSCREEN;
             } else {
                 x = OFFSCREEN;
                 y = OFFSCREEN;
@@ -174,7 +273,7 @@ public class CreativeItemPickerMenu extends AbstractContainerMenu {
     }
 
     public boolean canScroll() {
-        return this.items.size() > this.columns * this.rows;
+        return !this.commonMode && this.items.size() > this.columns * this.rows;
     }
 
     /** Number of rows the content overflows by; 0 when everything fits. */

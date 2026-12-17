@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import javax.annotation.Nullable;
+import net.minecraft.Util;
 import net.minecraft.client.HotbarManager;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Renderable;
@@ -29,9 +30,12 @@ import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.CreativeModeTabs;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.util.Mth;
 import net.minecraft.util.Unit;
+import org.lwjgl.glfw.GLFW;
 
 /**
  * Replaces the vanilla creative inventory. The picker is a dynamic grid: the number of columns and rows follows the
@@ -59,11 +63,98 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
     private static final Map<CreativeModeTab, String> TAB_QUERIES = new HashMap<>();
     /** The one search text every tab shares when {@link SearchShareMode#GLOBAL} is active. */
     private static String sharedQuery = "";
+    /** Whether the common-items page is the active page. Static like {@link #selectedTab}. */
+    private static boolean commonSelected;
+    /** Search text remembered for the common-items page while another tab is open. */
+    private static String commonQuery = "";
+
+    private static final int CARD_TOP = 2;
+    private static final int CARD_HEADER = 12;
+    private static final int CARD_GAP = 4;
+    private static final int CARD_PAD = 2;
+    private static final int SECTION_RECENT = 0;
+    private static final int SECTION_JEI = 1;
+    private static final int SECTION_PINNED = 2;
+    private static final int HIDDEN_SLOT = -2000;
 
     private final boolean displayOperatorCreativeTab;
     private final TabListPanel tabList = new TabListPanel();
+    private final FavoritesTabPanel favoritesTab = new FavoritesTabPanel();
+    private final ContextMenu contextMenu = new ContextMenu();
     private final RelicButton relicButton = new RelicButton();
     private final SettingsPanel settingsPanel = new SettingsPanel(this::onSettingsChanged);
+    private final SearchHelpOverlay searchHelp = new SearchHelpOverlay(() -> this.loadItems(false));
+
+    // ---- Common items page state -------------------------------------------------
+    private record CommonSlot(int section, ItemStack stack, int baseX, int baseY) {
+    }
+
+    private final List<CommonSlot> commonSlots = new ArrayList<>();
+    private final List<ItemStack> commonRecent = new ArrayList<>();
+    private final List<ItemStack> commonJei = new ArrayList<>();
+    private final List<ItemStack> commonPinned = new ArrayList<>();
+    private long commonStacksSignature;
+    private int commonCardLeft;
+    private int commonCardRight;
+    private int commonRecentTop;
+    private int commonRecentSlotsTop;
+    private int commonRecentBottom;
+    private int commonJeiTop;
+    private int commonJeiSlotsTop;
+    private int commonJeiBottom;
+    private int commonPinnedTop;
+    private int commonPinnedSlotsTop;
+    private int commonPinnedBottom;
+    private int commonPinnedRows;
+    private int commonTotalHeight;
+    private int commonViewportTop;
+    private int commonViewportBottom;
+    private int commonMaxScroll;
+    private float pageScroll;
+    private float pageScrollTarget;
+    private long pageLastFrame;
+    private boolean commonPageDirty;
+    private long jeiRefreshAt;
+    private long pinPulseStart;
+    @Nullable
+    private Item pinPulseItem;
+    private long deleteFadeStart;
+    private int deleteFadeX;
+    private int deleteFadeY;
+    /** Page transition between tabs: when the outgoing page started shrinking, and the swap to run mid-way. */
+    private long pageAnimStart = -1L;
+    /** When the incoming page began sliding in; anchored after the swap so a swap hitch cannot skip the slide. */
+    private long pageAnimInStart = -1L;
+    @Nullable
+    private Runnable pageAnimSwap;
+    private boolean pageAnimSwapped;
+    /** +1 when the incoming tab sits on the right bar (slides in from the right), -1 when it sits on the left. */
+    private int pageAnimDirection;
+    /** Scale and opacity of the outgoing page content while it shrinks and fades away. */
+    private float pageAnimScale = 1F;
+    private float pageAnimAlpha = 1F;
+    /** Horizontal offset of the incoming page content in pixels, easing to 0. */
+    private int pageAnimSlideX;
+    /** Smooth scroll slide of the main item grid: start offset in pixels and when the slide began. */
+    private float gridSlideFrom;
+    private long gridSlideStart = -1L;
+    private boolean gridSlideActive;
+    private int gridSlideOffsetPx;
+    private int gridSlideAppliedPx;
+    /** Row that is scrolling out of view, kept on screen until the slide finishes. */
+    private final List<ItemStack> gridSlideOutgoing = new ArrayList<>();
+    /** +1 when the page scrolls down (old top row leaves), -1 when it scrolls up (old bottom row leaves). */
+    private int gridSlideDirection;
+    private float searchFocusAnim;
+    private long searchLastFrame;
+    private float scrollThumbPos;
+    private long scrollThumbLastFrame;
+    @Nullable
+    private SidebarEntry hoveredFavorite;
+    @Nullable
+    private SidebarEntry lastHoveredFavorite;
+    private int lastMouseX;
+    private int lastMouseY;
 
     private CreativeGridLayout layout =
             CreativeGridLayout.compute(320, 240, CreativeGridConfig.DEFAULT_MAX_COLUMNS, 0, 0, false);
@@ -118,9 +209,36 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         }
 
         JeiIntegration.Reserves reserves = JeiIntegration.reserve();
-        this.layout = CreativeGridLayout.compute(
-                this.width, this.height, CreativeGridConfig.resolvedMaxColumns(),
-                reserves.left(), reserves.right(), CreativeGridConfig.ignoresJei());
+        CreativeGridLayout computed = this.computeLayout(reserves);
+        boolean growJei = !CreativeGridConfig.ignoresJei()
+                && CreativeGridConfig.maxColumnsMode() == CreativeGridConfig.MaxColumnsMode.BOUNDED
+                && JeiIntegration.isLoaded();
+        if (growJei) {
+            // Hiding player modules narrows the panel and frees room on its right; let JEI's list widen into it
+            // instead of leaving a gap. The centred position keeps this independent of the reserve itself.
+            for (int pass = 0; pass < 3; pass++) {
+                int centeredX = Math.max(CreativeGridLayout.MARGIN, this.width / 2 - computed.panelWidth() / 2);
+                int freeRight = this.width - CreativeGridLayout.MARGIN - (centeredX + computed.panelWidth());
+                int targetColumns = JeiIntegration.columnsForWidth(freeRight);
+                if (!JeiIntegration.budgetListColumns(targetColumns)) {
+                    break;
+                }
+                reserves = JeiIntegration.reserve();
+                CreativeGridLayout next = this.computeLayout(reserves);
+                boolean stable = next.panelWidth() == computed.panelWidth()
+                        && next.panelHeight() == computed.panelHeight()
+                        && next.columns() == computed.columns()
+                        && next.rows() == computed.rows()
+                        && next.x() == computed.x();
+                computed = next;
+                if (stable) {
+                    break;
+                }
+            }
+        } else {
+            JeiIntegration.restoreListColumns();
+        }
+        this.layout = computed;
         this.imageWidth = this.layout.panelWidth();
         this.imageHeight = this.layout.panelHeight();
         super.init();
@@ -131,6 +249,9 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         this.topPos = this.layout.y();
 
         this.menu.applyLayout(this.layout);
+        if (commonSelected) {
+            this.query = rememberedCommonQuery();
+        }
         CreativeWellMod.LOGGER.info("[creativewell] panel {}x{} at {},{} grid {}x{} cap={} reserves={}/{}",
                 this.imageWidth, this.imageHeight, this.leftPos, this.topPos,
                 this.layout.columns(), this.layout.rows(), CreativeGridConfig.resolvedMaxColumns(),
@@ -145,9 +266,12 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         this.addRenderableWidget(this.searchBar.widget());
 
         this.tabList.updatePosition(this.leftPos, this.topPos, this.imageHeight);
+        this.favoritesTab.updatePosition(this.leftPos + this.layout.rightBarX(), this.topPos, this.imageHeight);
+        this.favoritesTab.refreshEntries();
         this.relicButton.position(this.layout, this.leftPos, this.topPos);
         this.settingsPanel.position(this.layout, this.leftPos, this.topPos,
                 this.width, this.height, reserves.left(), reserves.right());
+        this.searchHelp.reset();
         this.tabList.refreshTabs();
         if (this.tabList.indexOf(selectedTab) < 0) {
             selectedTab = this.fallbackTab();
@@ -157,7 +281,11 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         // Opening the panel is one of the two moments the per-item search caches can be stale without anything
         // having told us: the player may have run /reload or changed dimension since the last time it was open.
         SearchBar.invalidateCaches();
-        this.applyTab(selectedTab);
+        if (commonSelected) {
+            this.applyCommonItemsPage(false);
+        } else {
+            this.applyTab(selectedTab);
+        }
 
         this.minecraft.player.inventoryMenu.removeSlotListener(this.listener);
         this.listener = new CreativeInventoryListener(this.minecraft);
@@ -174,10 +302,19 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
     @Override
     public void removed() {
         super.removed();
+        JeiIntegration.restoreListColumns();
         if (this.minecraft.player != null && this.listener != null) {
             this.minecraft.player.inventoryMenu.removeSlotListener(this.listener);
             this.listener = null;
         }
+    }
+
+    private CreativeGridLayout computeLayout(JeiIntegration.Reserves reserves) {
+        return CreativeGridLayout.compute(
+                this.width, this.height, CreativeGridConfig.resolvedMaxColumns(),
+                reserves.left(), reserves.right(), CreativeGridConfig.ignoresJei(),
+                CreativeGridConfig.hideCrafting(), CreativeGridConfig.hidePaperDoll(),
+                CreativeGridConfig.hideInventory());
     }
 
     @Override
@@ -189,18 +326,38 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
 
         if (this.settingsDirty) {
             this.settingsDirty = false;
+            // Hiding the crafting block makes its slots unreachable, so hand anything in them back first.
+            if (CreativeGridConfig.hideCrafting() && this.layout.showCrafting()) {
+                this.returnCraftingItems();
+            }
             // A setting can change the layout itself, so the widgets are rebuilt rather than nudged.
             this.rebuildWidgets();
             return;
         }
 
-        this.refreshInvalidatedTabs();
+        if (this.commonSelected && this.commonPageDirty) {
+            this.commonPageDirty = false;
+            this.rebuildCommonPage();
+        }
+        if (this.commonSelected) {
+            long now = Util.getMillis();
+            if (now - this.jeiRefreshAt >= 1000L) {
+                this.jeiRefreshAt = now;
+                if (this.commonSourceSignature() != this.commonStacksSignature) {
+                    this.rebuildCommonPage();
+                }
+            }
+        }
+
+        if (!commonSelected) {
+            this.refreshInvalidatedTabs();
+        }
         this.syncJeiSearch();
 
         // The query was answered from the local match because vanilla's search tree for this tab was still being
         // built. Run it again the moment that tree lands, so the grid upgrades to the tooltip-accurate result
         // without the player having to type another character.
-        if (this.searchAwaitingTree && SearchBar.treeReady(this.minecraft, selectedTab, this.query)) {
+        if (!commonSelected && this.searchAwaitingTree && SearchBar.treeReady(this.minecraft, selectedTab, this.query)) {
             this.loadItems(false);
         }
 
@@ -241,7 +398,11 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         }
 
         this.query = jeiText;
-        rememberQuery(selectedTab, jeiText);
+        if (commonSelected) {
+            rememberCommonQuery(jeiText);
+        } else {
+            rememberQuery(selectedTab, jeiText);
+        }
         if (this.searchBar != null) {
             this.updatingSearchText = true;
             this.searchBar.setQuery(jeiText);
@@ -257,10 +418,187 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
 
     /** Makes {@code tab} the selected one and loads its stacks into the grid. */
     private void applyTab(CreativeModeTab tab) {
+        if (commonSelected) {
+            rememberCommonQuery(this.query);
+        }
+        commonSelected = false;
+        this.contextMenu.close();
         selectedTab = tab;
         this.clearDraggingState();
         this.restoreQuery(tab);
+        // Put the menu back into grid mode before loading: resetScroll() writes into the menu's current container,
+        // which belongs to the common page (and may be smaller than the grid) while that page is still active.
+        this.menu.applyLayout(this.layout);
+        this.resetGridSlide();
         this.loadItems(true);
+    }
+
+    /** How far the incoming page travels while sliding in from its side of the panel. */
+    private static final int PAGE_SLIDE_DISTANCE = 48;
+    /** How much the outgoing page shrinks before it fades away completely. */
+    private static final float PAGE_SHRINK_SCALE = 0.8F;
+
+    /** Shrinks the current page away, swaps to the new tab, then slides the new page in from {@code direction}. */
+    private void switchTab(CreativeModeTab tab, int direction) {
+        if (!commonSelected && tab == selectedTab) {
+            return;
+        }
+        this.beginPageSlide(() -> {
+            this.applyTab(tab);
+            this.tabList.ensureVisible(tab);
+        }, direction);
+    }
+
+    /** Shrinks the current page away, then slides the common-items page in from the right bar. */
+    private void switchToCommonItems() {
+        if (commonSelected) {
+            return;
+        }
+        this.beginPageSlide(() -> this.applyCommonItemsPage(true), 1);
+    }
+
+    private void beginPageSlide(Runnable swap, int direction) {
+        if (this.pageAnimStart >= 0L) {
+            if (!this.pageAnimSwapped && this.pageAnimSwap != null) {
+                Runnable pending = this.pageAnimSwap;
+                this.pageAnimSwap = null;
+                pending.run();
+            }
+            this.resetPageAnim();
+        }
+        this.pageAnimSwap = swap;
+        this.pageAnimSwapped = false;
+        this.pageAnimStart = Util.getMillis();
+        this.pageAnimInStart = -1L;
+        this.pageAnimDirection = direction;
+        this.pageAnimScale = 1F;
+        this.pageAnimAlpha = 1F;
+        this.pageAnimSlideX = 0;
+        this.applyGridSlideOffset(0);
+        this.resetGridSlide();
+    }
+
+    private void resetPageAnim() {
+        this.pageAnimStart = -1L;
+        this.pageAnimInStart = -1L;
+        this.pageAnimSwapped = false;
+        this.pageAnimDirection = 0;
+        this.pageAnimScale = 1F;
+        this.pageAnimAlpha = 1F;
+        this.pageAnimSlideX = 0;
+    }
+
+    /** Shrinks and fades the old page away, runs the swap, then slides the new page in from its side. */
+    private void updatePageSlide(long now) {
+        if (this.pageAnimStart < 0L) {
+            return;
+        }
+        long elapsed = now - this.pageAnimStart;
+        long outDuration = UiAnimation.FAST;
+        long inDuration = UiAnimation.SLOW;
+        if (elapsed < outDuration) {
+            float p = Mth.clamp(elapsed / (float) outDuration, 0F, 1F);
+            float eased = p * p * (3F - 2F * p);
+            this.pageAnimScale = 1F - (1F - PAGE_SHRINK_SCALE) * eased;
+            this.pageAnimAlpha = 1F - eased;
+            this.pageAnimSlideX = 0;
+            return;
+        }
+        if (!this.pageAnimSwapped) {
+            this.pageAnimSwapped = true;
+            Runnable swap = this.pageAnimSwap;
+            this.pageAnimSwap = null;
+            if (swap != null) {
+                swap.run();
+            }
+            this.pageAnimInStart = Util.getMillis();
+            this.pageAnimScale = 1F;
+            this.pageAnimAlpha = 1F;
+        }
+        long inElapsed = now - this.pageAnimInStart;
+        if (inElapsed >= inDuration) {
+            this.resetPageAnim();
+            return;
+        }
+        float p = Mth.clamp(inElapsed / (float) inDuration, 0F, 1F);
+        this.pageAnimSlideX = Math.round(this.pageAnimDirection * PAGE_SLIDE_DISTANCE
+                * (1F - UiAnimation.easeOutCubic(p)));
+        this.pageAnimScale = 1F;
+        this.pageAnimAlpha = 1F;
+    }
+
+    /** Whether a tab transition is running and the page content should be transformed. */
+    private boolean isPageAnimating() {
+        return this.pageAnimStart >= 0L;
+    }
+
+    /** Screen-space rectangle the page content lives in, used as its clip while it scales or slides. */
+    private int contentClipLeft() {
+        return this.leftPos + (commonSelected ? this.commonCardLeft : this.layout.gridX());
+    }
+
+    private int contentClipTop() {
+        return this.topPos + (commonSelected ? this.commonViewportTop - CARD_PAD : this.layout.gridY());
+    }
+
+    private int contentClipRight() {
+        return this.leftPos + (commonSelected
+                ? this.commonCardRight
+                : this.layout.gridX() + this.layout.columns() * CreativeGridLayout.CELL);
+    }
+
+    private int contentClipBottom() {
+        return this.topPos + (commonSelected
+                ? this.commonViewportBottom + CARD_PAD
+                : this.layout.gridY() + this.layout.rows() * CreativeGridLayout.CELL);
+    }
+
+    /** Pushes the scale/slide transform around page content drawn in screen-space, e.g. inside {@code renderBg}. */
+    private void pushContentTransform(GuiGraphics guiGraphics) {
+        guiGraphics.pose().pushPose();
+        if (!this.isPageAnimating()) {
+            return;
+        }
+        float cx = (contentClipLeft() + contentClipRight()) / 2F;
+        float cy = (contentClipTop() + contentClipBottom()) / 2F;
+        guiGraphics.pose().translate(cx + this.pageAnimSlideX, cy, 0F);
+        guiGraphics.pose().scale(this.pageAnimScale, this.pageAnimScale, 1F);
+        guiGraphics.pose().translate(-cx, -cy, 0F);
+    }
+
+    /** Same transform for slot contents, whose pose is already translated to the panel origin. */
+    private void pushSlotContentTransform(GuiGraphics guiGraphics) {
+        guiGraphics.pose().pushPose();
+        if (!this.isPageAnimating()) {
+            return;
+        }
+        float cx = (contentClipLeft() + contentClipRight()) / 2F - this.leftPos;
+        float cy = (contentClipTop() + contentClipBottom()) / 2F - this.topPos;
+        float scale = this.pageAnimScale;
+        guiGraphics.pose().translate(cx + this.pageAnimSlideX - scale * cx, cy - scale * cy, 0F);
+        guiGraphics.pose().scale(scale, scale, 1F);
+    }
+
+    private void popContentTransform(GuiGraphics guiGraphics) {
+        guiGraphics.pose().popPose();
+    }
+
+    /** Switches to the common-items page: recent picks, JEI bookmarks and the player's own favourites. */
+    private void applyCommonItemsPage(boolean resetScroll) {
+        if (!commonSelected) {
+            rememberQuery(selectedTab, this.query);
+        }
+        commonSelected = true;
+        this.contextMenu.close();
+        this.clearDraggingState();
+        this.restoreCommonQuery();
+        this.searchAwaitingTree = false;
+        if (resetScroll) {
+            this.pageScroll = 0F;
+            this.pageScrollTarget = 0F;
+        }
+        this.rebuildCommonPage();
+        this.resetGridSlide();
     }
 
     /** Remembers {@code value} in whichever place {@link CreativeGridConfig#searchShareMode()} picked. */
@@ -270,6 +608,29 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         } else {
             sharedQuery = value;
         }
+    }
+
+    private static void rememberCommonQuery(String value) {
+        if (CreativeGridConfig.searchShareMode() == SearchShareMode.PER_TAB) {
+            commonQuery = value;
+        } else {
+            sharedQuery = value;
+        }
+    }
+
+    private static String rememberedCommonQuery() {
+        return CreativeGridConfig.searchShareMode() == SearchShareMode.PER_TAB ? commonQuery : sharedQuery;
+    }
+
+    private void restoreCommonQuery() {
+        String remembered = rememberedCommonQuery();
+        this.query = remembered;
+        if (this.searchBar == null) {
+            return;
+        }
+        this.updatingSearchText = true;
+        this.searchBar.setQuery(remembered);
+        this.updatingSearchText = false;
     }
 
     /** Brings the search field back to the text the new tab, or the shared bucket, remembers. */
@@ -293,6 +654,10 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
      * an empty query simply shows the whole tab.
      */
     private void loadItems(boolean resetScroll) {
+        if (commonSelected) {
+            this.rebuildCommonPage();
+            return;
+        }
         Collection<ItemStack> source = selectedTab.getType() == CreativeModeTab.Type.HOTBAR
                 ? this.buildHotbarPage()
                 : selectedTab.getDisplayItems();
@@ -322,14 +687,24 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
             return;
         }
 
-        rememberQuery(selectedTab, value);
+        if (commonSelected) {
+            rememberCommonQuery(value);
+        } else {
+            rememberQuery(selectedTab, value);
+        }
         if (CreativeGridConfig.jeiLinkMode() == JeiLinkMode.TWO_WAY && JeiIntegration.isLoaded()) {
             // Note the text as ours before pushing it, so the next tick does not read it back as JEI's.
             this.lastJeiText = value;
             JeiIntegration.setSearchText(value);
         }
 
-        this.loadItems(false);
+        if (commonSelected) {
+            this.pageScroll = 0F;
+            this.pageScrollTarget = 0F;
+            this.rebuildCommonPage();
+        } else {
+            this.loadItems(false);
+        }
     }
 
     /**
@@ -392,6 +767,7 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         // Rebuilding the tabs is also when datapack tag data can have moved on, and the per-item caches cannot tell.
         SearchBar.invalidateCaches();
         this.tabList.refreshTabs();
+        this.favoritesTab.refreshEntries();
         if (this.tabList.indexOf(selectedTab) < 0) {
             this.applyTab(this.fallbackTab());
             return;
@@ -422,6 +798,10 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
      */
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (this.contextMenu.isOpen() && keyCode == GLFW.GLFW_KEY_ESCAPE) {
+            this.contextMenu.close();
+            return true;
+        }
         if (this.searchBar != null && this.searchBar.isFocused()) {
             if (this.searchBar.handleKeyPressed(keyCode, scanCode, modifiers)) {
                 return true;
@@ -431,6 +811,10 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
             if (keyCode != 256) {
                 return true;
             }
+        }
+        if (commonSelected && keyCode == GLFW.GLFW_KEY_D && (modifiers & (GLFW.GLFW_MOD_CONTROL | GLFW.GLFW_MOD_ALT)) == 0
+                && this.deleteHoveredPinned()) {
+            return true;
         }
 
         return super.keyPressed(keyCode, scanCode, modifiers);
@@ -447,15 +831,149 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (this.favoritesTab.mouseScrolled(mouseX, mouseY, scrollY)) {
+            return true;
+        }
         if (this.tabList.mouseScrolled(mouseX, mouseY, scrollY)) {
+            return true;
+        }
+        if (commonSelected) {
+            this.pageScrollTarget = Mth.clamp(this.pageScrollTarget - (float) (scrollY * 36F), 0F,
+                    Math.max(0, this.commonMaxScroll));
             return true;
         }
 
         if (!this.menu.canScroll()) {
             return false;
         }
+        int beforeRow = this.menu.getRowIndexForScroll(this.menu.scrollOffs());
         this.menu.scrollBy(scrollY);
+        int afterRow = this.menu.getRowIndexForScroll(this.menu.scrollOffs());
+        if (afterRow != beforeRow) {
+            int direction = afterRow > beforeRow ? 1 : -1;
+            this.startGridSlide(direction, this.captureOutgoingRow(direction, beforeRow));
+        }
         return true;
+    }
+
+    /** Copies the row that is about to leave the viewport, so it can keep sliding out until the slide ends. */
+    private List<ItemStack> captureOutgoingRow(int direction, int beforeRow) {
+        List<ItemStack> outgoing = new ArrayList<>();
+        int row = direction > 0 ? beforeRow : beforeRow + this.menu.rows() - 1;
+        for (int column = 0; column < this.menu.columns(); column++) {
+            int index = column + row * this.menu.columns();
+            outgoing.add(index >= 0 && index < this.menu.items.size()
+                    ? this.menu.items.get(index) : ItemStack.EMPTY);
+        }
+        return outgoing;
+    }
+
+    /** Starts (or retargets) the smooth slide that carries the new grid rows into place. */
+    private void startGridSlide(int direction, List<ItemStack> outgoing) {
+        float current = this.gridSlideOffsetPx;
+        this.gridSlideFrom = Mth.clamp(current + direction * CreativeGridLayout.CELL,
+                -CreativeGridLayout.CELL, CreativeGridLayout.CELL);
+        this.gridSlideDirection = direction;
+        this.gridSlideOutgoing.clear();
+        this.gridSlideOutgoing.addAll(outgoing);
+        this.gridSlideStart = Util.getMillis();
+        this.gridSlideActive = true;
+    }
+
+    private void resetGridSlide() {
+        this.gridSlideActive = false;
+        this.gridSlideFrom = 0F;
+        this.gridSlideOffsetPx = 0;
+        this.gridSlideAppliedPx = 0;
+        this.gridSlideOutgoing.clear();
+        this.gridSlideDirection = 0;
+    }
+
+    private void updateGridSlide(long now) {
+        if (!this.gridSlideActive) {
+            this.applyGridSlideOffset(0);
+            return;
+        }
+        float progress = UiAnimation.progress(this.gridSlideStart, UiAnimation.SLOW, now);
+        int offset = progress >= 1F
+                ? 0
+                : Math.round(this.gridSlideFrom * (1F - UiAnimation.easeOutCubic(progress)));
+        if (progress >= 1F) {
+            this.gridSlideActive = false;
+            this.gridSlideOutgoing.clear();
+            this.gridSlideDirection = 0;
+        }
+        this.applyGridSlideOffset(offset);
+    }
+
+    /** Panel-relative y of the outgoing row while it slides out of the grid. */
+    private int outgoingRowY() {
+        int rows = this.menu.rows();
+        int base = this.gridSlideDirection > 0 ? 0 : (rows - 1) * CreativeGridLayout.CELL;
+        return this.layout.gridY() + base + this.gridSlideOffsetPx
+                - this.gridSlideDirection * CreativeGridLayout.CELL;
+    }
+
+    /** Draws the row sliding out of view, clipped to the grid like the live slots. */
+    private void renderOutgoingRow(GuiGraphics guiGraphics) {
+        if (commonSelected || this.gridSlideOutgoing.isEmpty() || this.gridSlideDirection == 0) {
+            return;
+        }
+        int clipX = this.leftPos + this.layout.gridX();
+        int clipY = this.topPos + this.layout.gridY();
+        int clipW = this.layout.columns() * CreativeGridLayout.CELL;
+        int clipH = this.layout.rows() * CreativeGridLayout.CELL;
+        guiGraphics.enableScissor(clipX, clipY, clipX + clipW, clipY + clipH);
+        guiGraphics.pose().pushPose();
+        guiGraphics.pose().translate((float) this.leftPos, (float) this.topPos, 0.0F);
+        int y = this.outgoingRowY();
+        for (int column = 0; column < this.layout.columns(); column++) {
+            ItemStack stack = column < this.gridSlideOutgoing.size()
+                    ? this.gridSlideOutgoing.get(column) : ItemStack.EMPTY;
+            if (stack.isEmpty()) {
+                continue;
+            }
+            int x = this.layout.gridX() + column * CreativeGridLayout.CELL;
+            guiGraphics.renderItem(stack, x, y);
+            guiGraphics.renderItemDecorations(this.font, stack, x, y);
+        }
+        guiGraphics.pose().popPose();
+        guiGraphics.disableScissor();
+    }
+
+    private void applyGridSlideOffset(int offset) {
+        this.gridSlideOffsetPx = offset;
+        if (offset != this.gridSlideAppliedPx) {
+            this.menu.setGridOffset(offset);
+            this.gridSlideAppliedPx = offset;
+        }
+    }
+
+    @Override
+    protected void renderSlot(GuiGraphics guiGraphics, Slot slot) {
+        if ((this.isPageAnimating() || this.gridSlideOffsetPx != 0) && this.menu.isGridSlot(slot)) {
+            // Scissor coordinates are screen-space even while the pose is translated to the panel.
+            guiGraphics.enableScissor(contentClipLeft(), contentClipTop(), contentClipRight(), contentClipBottom());
+            this.pushSlotContentTransform(guiGraphics);
+            super.renderSlot(guiGraphics, slot);
+            this.popContentTransform(guiGraphics);
+            guiGraphics.disableScissor();
+        } else {
+            super.renderSlot(guiGraphics, slot);
+        }
+    }
+
+    @Override
+    protected void renderSlotHighlight(GuiGraphics guiGraphics, Slot slot, int mouseX, int mouseY, float partialTick) {
+        if ((this.isPageAnimating() || this.gridSlideOffsetPx != 0) && this.menu.isGridSlot(slot)) {
+            guiGraphics.enableScissor(contentClipLeft(), contentClipTop(), contentClipRight(), contentClipBottom());
+            this.pushSlotContentTransform(guiGraphics);
+            super.renderSlotHighlight(guiGraphics, slot, mouseX, mouseY, partialTick);
+            this.popContentTransform(guiGraphics);
+            guiGraphics.disableScissor();
+        } else {
+            super.renderSlotHighlight(guiGraphics, slot, mouseX, mouseY, partialTick);
+        }
     }
 
     @Override
@@ -478,9 +996,24 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
             return true;
         }
 
+        if (this.contextMenu.mouseClicked(mouseX, mouseY, button)) {
+            return true;
+        }
+
         // The gear and its panel are drawn over the slots, so they get the click before anything underneath does.
         if (this.settingsPanel.mouseClicked(mouseX, mouseY, button)) {
             return true;
+        }
+
+        // The hover card floats over the top rows of the grid, so it takes the click before the slots do.
+        if (this.searchHelp.mouseClicked(mouseX, mouseY, button)) {
+            return true;
+        }
+
+        if (button == 1) {
+            if (this.openContextMenuAt(mouseX, mouseY)) {
+                return true;
+            }
         }
 
         if (button == 0) {
@@ -488,15 +1021,98 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
                 return true;
             }
 
+            SidebarEntry favorite = this.favoritesTab.mouseClicked(mouseX, mouseY, button);
+            if (favorite != null) {
+                if (favorite.commonItems()) {
+                    this.switchToCommonItems();
+                } else {
+                    this.switchTab(favorite.tab(), 1);
+                }
+                return true;
+            }
+
             CreativeModeTab tab = this.tabList.mouseClicked(mouseX, mouseY);
             if (tab != null) {
-                this.applyTab(tab);
-                this.tabList.ensureVisible(tab);
+                this.switchTab(tab, -1);
+                return true;
+            }
+
+            if (this.tryPinCarried(mouseX, mouseY)) {
                 return true;
             }
         }
 
         return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    /** Opens the favourite / unfavourite menu for a tab strip the right click landed on. */
+    private boolean openContextMenuAt(double mouseX, double mouseY) {
+        CreativeModeTab tab = this.tabList.tabAt(mouseX, mouseY);
+        if (tab != null) {
+            boolean favorite = FavoriteStore.isFavoriteTab(tab);
+            Component label = Component.translatable(favorite
+                    ? "creativewell.favorites.remove"
+                    : "creativewell.favorites.add");
+            int anchorX = this.leftPos + TabListPanel.TAB_BAR_WIDTH + 2;
+            int anchorY = (int) mouseY - 6;
+            this.contextMenu.open(label, () -> {
+                if (favorite) {
+                    FavoriteStore.removeFavoriteTab(tab);
+                } else {
+                    FavoriteStore.addFavoriteTab(tab);
+                }
+                this.favoritesTab.refreshEntries();
+            }, anchorX, anchorY, this.width, this.height, this.font);
+            return true;
+        }
+
+        SidebarEntry entry = this.favoritesTab.entryAt(mouseX, mouseY);
+        if (entry != null && !entry.commonItems()) {
+            CreativeModeTab category = entry.tab();
+            Component label = Component.translatable("creativewell.favorites.remove");
+            int menuWidth = this.font.width(label) + 10;
+            int anchorX = this.leftPos + this.layout.rightBarX() - menuWidth - 2;
+            int anchorY = this.favoritesTab.buttonTop(entry) + 8;
+            this.contextMenu.open(label, () -> {
+                FavoriteStore.removeFavoriteTab(category);
+                this.favoritesTab.refreshEntries();
+            }, anchorX, anchorY, this.width, this.height, this.font);
+            return true;
+        }
+        return false;
+    }
+
+    /** With something on the cursor, a click inside the favourites card stores that item instead of dropping it. */
+    private boolean tryPinCarried(double mouseX, double mouseY) {
+        if (!commonSelected || this.menu.getCarried().isEmpty() || !this.isOverPinnedCard(mouseX, mouseY)) {
+            return false;
+        }
+        ItemStack carried = this.menu.getCarried();
+        FavoriteStore.addPinned(carried);
+        this.pinPulseStart = Util.getMillis();
+        this.pinPulseItem = carried.getItem();
+        this.commonPageDirty = true;
+        return true;
+    }
+
+    /** Removes the favourite whose slot the cursor rests on; {@code D} in the common page. */
+    private boolean deleteHoveredPinned() {
+        int index = this.commonSlotIndexAt(this.lastMouseX, this.lastMouseY);
+        if (index < 0) {
+            return false;
+        }
+        CommonSlot slot = this.commonSlots.get(index);
+        if (slot.section() != SECTION_PINNED) {
+            return false;
+        }
+        if (!FavoriteStore.removePinned(slot.stack().getItem())) {
+            return false;
+        }
+        this.deleteFadeStart = Util.getMillis();
+        this.deleteFadeX = this.leftPos + slot.baseX();
+        this.deleteFadeY = this.topPos + slot.baseY() - this.commonScroll();
+        this.commonPageDirty = true;
+        return true;
     }
 
     private boolean isOverSearchField(double mouseX, double mouseY) {
@@ -514,6 +1130,7 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
 
         if (button == 0) {
             this.tabList.mouseReleased();
+            this.favoritesTab.mouseReleased();
         }
 
         return super.mouseReleased(mouseX, mouseY, button);
@@ -526,6 +1143,10 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         }
 
         if (this.tabList.mouseDragged(mouseY)) {
+            return true;
+        }
+
+        if (button == 0 && this.favoritesTab.mouseDragged(mouseY)) {
             return true;
         }
 
@@ -573,6 +1194,9 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         boolean craftingSlot = slot != null && this.menu.craftingArea().isInputSlot(slot.container);
 
         if (slot != null && slot.container == this.menu.container()) {
+            if (commonSelected && slot.getItem().isEmpty()) {
+                return;
+            }
             this.handleCreativeSlotClick(slot, mouseButton, type, quickMove);
         } else if (this.menu != null) {
             // Player slots sit at the same menu index as their InventoryMenu counterpart, so no index translation
@@ -660,7 +1284,9 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         ItemStack slotStack = slot.getItem();
 
         if (quickMove && CreativeGridConfig.shiftClickAction() == ShiftClickAction.STOCK_INVENTORY) {
-            this.stockIntoInventory(slotStack.isEmpty() ? carried : slotStack);
+            ItemStack source = slotStack.isEmpty() ? carried : slotStack;
+            this.stockIntoInventory(source);
+            this.recordRecentUse(source);
             return;
         }
 
@@ -668,6 +1294,7 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
             if (!slotStack.isEmpty()) {
                 this.minecraft.player.getInventory().setItem(mouseButton, slotStack.copyWithCount(slotStack.getMaxStackSize()));
                 this.minecraft.player.inventoryMenu.broadcastChanges();
+                this.recordRecentUse(slotStack);
             }
             return;
         }
@@ -675,6 +1302,7 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         if (type == ClickType.CLONE) {
             if (this.menu.getCarried().isEmpty() && slot.hasItem()) {
                 this.menu.setCarried(slotStack.copyWithCount(slotStack.getMaxStackSize()));
+                this.recordRecentUse(slotStack);
             }
             return;
         }
@@ -700,6 +1328,7 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
             }
         } else if (!slotStack.isEmpty() && carried.isEmpty()) {
             this.menu.setCarried(slotStack.copyWithCount(quickMove ? slotStack.getMaxStackSize() : slotStack.getCount()));
+            this.recordRecentUse(slotStack);
         } else if (mouseButton == 0) {
             this.menu.setCarried(ItemStack.EMPTY);
         } else if (!this.menu.getCarried().isEmpty()) {
@@ -761,10 +1390,348 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         ItemStack carried = this.menu.getCarried();
         if (carried.isEmpty()) {
             this.menu.setCarried(result.copy());
+            this.recordRecentUse(result);
         } else if (ItemStack.isSameItemSameComponents(carried, result)
                 && carried.getCount() + result.getCount() <= carried.getMaxStackSize()) {
             carried.grow(result.getCount());
+            this.recordRecentUse(result);
         }
+    }
+
+    /** Notes that the player just took {@code stack} out of the picker, feeding the common page's recent row. */
+    private void recordRecentUse(@Nullable ItemStack stack) {
+        if (stack == null || stack.isEmpty() || stack.has(DataComponents.CREATIVE_SLOT_LOCK)) {
+            return;
+        }
+        FavoriteStore.recordRecent(stack);
+        this.commonPageDirty = true;
+    }
+
+    /** Hands everything in the 3x3 crafting grid back to the player before that grid is hidden. */
+    private void returnCraftingItems() {
+        if (this.minecraft.player == null || this.minecraft.gameMode == null) {
+            return;
+        }
+        CraftingArea area = this.menu.craftingArea();
+        boolean moved = false;
+        for (int index = 0; index < area.input().getContainerSize(); index++) {
+            ItemStack stack = area.input().getItem(index);
+            if (stack.isEmpty()) {
+                continue;
+            }
+            ItemStack copy = stack.copy();
+            area.input().setItem(index, ItemStack.EMPTY);
+            moved = true;
+            if (!this.minecraft.player.getInventory().add(copy)) {
+                this.minecraft.player.drop(copy, false);
+            }
+        }
+        if (!moved) {
+            return;
+        }
+        area.input().setChanged();
+        area.refresh(this.minecraft.level);
+        this.minecraft.player.getInventory().setChanged();
+        for (int index = 5; index <= CreativeItemPickerMenu.OFFHAND_SLOT_INDEX; index++) {
+            Slot slot = this.minecraft.player.inventoryMenu.getSlot(index);
+            if (slot != null) {
+                this.minecraft.gameMode.handleCreativeModeItemAdd(slot.getItem(), index);
+            }
+        }
+        this.minecraft.player.inventoryMenu.broadcastChanges();
+    }
+
+    // ------------------------------------------------------------------
+    // Common items page
+    // ------------------------------------------------------------------
+
+    private long commonSourceSignature() {
+        long signature = 17L;
+        for (List<ItemStack> list : List.of(FavoriteStore.recentStacks(), JeiIntegration.bookmarkItems(),
+                FavoriteStore.pinnedStacks())) {
+            signature = signature * 31L + list.size();
+            for (ItemStack stack : list) {
+                signature = signature * 31L + System.identityHashCode(stack.getItem());
+                signature = signature * 31L + stack.getCount();
+            }
+        }
+        return signature;
+    }
+
+    /** Rebuilds the three cards and the slots that carry their items, keeping the scroll where it is. */
+    private void rebuildCommonPage() {
+        long signature = this.commonSourceSignature();
+        this.commonStacksSignature = signature;
+
+        int columns = Math.max(1, this.layout.columns());
+        String search = this.query == null ? "" : this.query.trim();
+        List<ItemStack> recentSource = JeiSearchMatcher.filter(FavoriteStore.recentStacks(), search);
+        List<ItemStack> jeiSource = JeiSearchMatcher.filter(JeiIntegration.bookmarkItems(), search);
+        List<ItemStack> pinnedSource = JeiSearchMatcher.filter(FavoriteStore.pinnedStacks(), search);
+
+        int limit = 3 * columns;
+        this.commonRecent.clear();
+        for (int index = 0; index < recentSource.size() && index < limit; index++) {
+            this.commonRecent.add(recentSource.get(index));
+        }
+        this.commonJei.clear();
+        for (int index = 0; index < jeiSource.size() && index < limit; index++) {
+            this.commonJei.add(jeiSource.get(index));
+        }
+        this.commonPinned.clear();
+        this.commonPinned.addAll(pinnedSource);
+
+        int cellX = this.layout.gridX();
+        this.commonCardLeft = cellX - CARD_PAD;
+        this.commonCardRight = cellX + columns * CreativeGridLayout.CELL + CARD_PAD;
+
+        int cursor = this.layout.gridY();
+        this.commonRecentTop = cursor;
+        this.commonRecentSlotsTop = this.commonRecentTop + CARD_HEADER;
+        this.commonRecentBottom = this.commonRecentSlotsTop + 3 * CreativeGridLayout.CELL + CARD_PAD;
+        cursor = this.commonRecentBottom + CARD_GAP;
+
+        this.commonJeiTop = cursor;
+        this.commonJeiSlotsTop = this.commonJeiTop + CARD_HEADER;
+        this.commonJeiBottom = this.commonJeiSlotsTop + 3 * CreativeGridLayout.CELL + CARD_PAD;
+        cursor = this.commonJeiBottom + CARD_GAP;
+
+        this.commonViewportTop = this.layout.gridY();
+        this.commonViewportBottom = this.layout.gridY() + this.layout.rows() * CreativeGridLayout.CELL;
+
+        this.commonPinnedTop = cursor;
+        this.commonPinnedSlotsTop = this.commonPinnedTop + CARD_HEADER;
+        // The pinned card fills whatever viewport height is left, so it always offers a full page of cells;
+        // pins beyond that simply grow the card and the whole page scrolls.
+        int pinnedRows = Math.max(2, (this.commonPinned.size() + columns - 1) / columns);
+        int fillRows = (this.commonViewportBottom - this.commonPinnedSlotsTop - CARD_PAD) / CreativeGridLayout.CELL;
+        pinnedRows = Math.max(pinnedRows, Math.max(1, fillRows));
+        this.commonPinnedRows = pinnedRows;
+        this.commonPinnedBottom = this.commonPinnedSlotsTop + pinnedRows * CreativeGridLayout.CELL + CARD_PAD;
+        cursor = this.commonPinnedBottom + CARD_PAD;
+
+        this.commonTotalHeight = cursor - this.layout.gridY();
+        this.commonMaxScroll = Math.max(0, this.commonTotalHeight - (this.commonViewportBottom - this.commonViewportTop));
+        this.pageScrollTarget = Mth.clamp(this.pageScrollTarget, 0F, this.commonMaxScroll);
+        this.pageScroll = Mth.clamp(this.pageScroll, 0F, this.commonMaxScroll);
+
+        this.commonSlots.clear();
+        List<ItemStack> stacks = new ArrayList<>();
+        this.collectSection(SECTION_RECENT, this.commonRecent, this.commonRecentSlotsTop, columns, cellX, stacks);
+        this.collectSection(SECTION_JEI, this.commonJei, this.commonJeiSlotsTop, columns, cellX, stacks);
+        this.collectSection(SECTION_PINNED, this.commonPinned, this.commonPinnedSlotsTop, columns, cellX, stacks);
+
+        int count = this.commonSlots.size();
+        int[] xs = new int[count];
+        int[] ys = new int[count];
+        int scroll = this.commonScroll();
+        for (int index = 0; index < count; index++) {
+            CommonSlot slot = this.commonSlots.get(index);
+            xs[index] = slot.baseX();
+            int y = slot.baseY() - scroll;
+            boolean offscreen = y + 16 <= this.commonViewportTop || y >= this.commonViewportBottom;
+            ys[index] = this.gridSlideOffsetPx == 0 && offscreen ? HIDDEN_SLOT : y;
+        }
+        this.menu.applyCommonLayout(this.layout, stacks, xs, ys);
+    }
+
+    private void collectSection(int section, List<ItemStack> items, int slotsTop, int columns, int cellX,
+            List<ItemStack> stacks) {
+        for (int index = 0; index < items.size(); index++) {
+            ItemStack stack = items.get(index);
+            int column = index % columns;
+            int row = index / columns;
+            int baseX = cellX + column * CreativeGridLayout.CELL;
+            int baseY = slotsTop + row * CreativeGridLayout.CELL;
+            this.commonSlots.add(new CommonSlot(section, stack, baseX, baseY));
+            stacks.add(stack);
+        }
+    }
+
+    /** Effective vertical scroll of the common cards: smooth scroll plus any page-slide transition offset. */
+    private int commonScroll() {
+        return Math.round(this.pageScroll) - this.gridSlideOffsetPx;
+    }
+
+    private void updateCommonSlotPositions() {
+        int count = this.commonSlots.size();
+        if (count == 0) {
+            return;
+        }
+        int[] xs = new int[count];
+        int[] ys = new int[count];
+        int scroll = this.commonScroll();
+        for (int index = 0; index < count; index++) {
+            CommonSlot slot = this.commonSlots.get(index);
+            xs[index] = slot.baseX();
+            int y = slot.baseY() - scroll;
+            boolean offscreen = y + 16 <= this.commonViewportTop || y >= this.commonViewportBottom;
+            ys[index] = this.gridSlideOffsetPx == 0 && offscreen ? HIDDEN_SLOT : y;
+        }
+        this.menu.updateCommonSlotPositions(xs, ys);
+    }
+
+    /** Index into {@link #commonSlots} of the slot under the mouse, or -1 when there is none. */
+    private int commonSlotIndexAt(double mouseX, double mouseY) {
+        if (!commonSelected) {
+            return -1;
+        }
+        int panelX = (int) Math.floor(mouseX - this.leftPos);
+        int panelY = (int) Math.floor(mouseY - this.topPos);
+        for (int index = 0; index < this.commonSlots.size(); index++) {
+            CommonSlot slot = this.commonSlots.get(index);
+            int y = slot.baseY() - this.commonScroll();
+            if (panelX >= slot.baseX() && panelX < slot.baseX() + 17
+                    && panelY >= y && panelY < y + 17) {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    private boolean isOverPinnedCard(double mouseX, double mouseY) {
+        if (!commonSelected) {
+            return false;
+        }
+        int scroll = this.commonScroll();
+        int top = Math.max(this.commonPinnedTop - scroll, this.commonViewportTop);
+        int bottom = Math.min(this.commonPinnedBottom - scroll, this.commonViewportBottom);
+        if (bottom <= top) {
+            return false;
+        }
+        double x = mouseX - this.leftPos;
+        double y = mouseY - this.topPos;
+        return x >= this.commonCardLeft && x < this.commonCardRight && y >= top && y < bottom;
+    }
+
+    private void renderCommonCards(GuiGraphics guiGraphics) {
+        int scroll = this.commonScroll();
+        int clipX0 = this.leftPos + this.commonCardLeft;
+        int clipX1 = this.leftPos + this.commonCardRight;
+        int clipY0 = this.topPos + this.commonViewportTop - CARD_PAD;
+        int clipY1 = this.topPos + this.commonViewportBottom + CARD_PAD;
+        guiGraphics.enableScissor(clipX0, clipY0, clipX1, clipY1);
+        int columns = Math.max(1, this.layout.columns());
+        this.renderCard(guiGraphics, this.commonRecentTop, this.commonRecentBottom, this.commonRecentSlotsTop,
+                Component.translatable("creativewell.favorites.recent"), 3, scroll);
+        this.renderCard(guiGraphics, this.commonJeiTop, this.commonJeiBottom, this.commonJeiSlotsTop,
+                Component.translatable("creativewell.favorites.jei"), 3, scroll);
+        this.renderCard(guiGraphics, this.commonPinnedTop, this.commonPinnedBottom, this.commonPinnedSlotsTop,
+                Component.translatable("creativewell.favorites.pinned"), this.commonPinnedRows, scroll);
+        if (this.commonPinned.isEmpty()) {
+            Component hint = Component.translatable("creativewell.favorites.pinned.empty");
+            int visibleTop = Math.max(this.topPos + this.commonPinnedSlotsTop - scroll,
+                    this.topPos + this.commonViewportTop);
+            int visibleBottom = Math.min(this.topPos + this.commonPinnedBottom - scroll,
+                    this.topPos + this.commonViewportBottom);
+            int centerY = visibleTop + Math.max(0, visibleBottom - visibleTop) / 2 - 4;
+            int centerX = (clipX0 + clipX1) / 2 - this.font.width(hint) / 2;
+            guiGraphics.drawString(this.font, hint, centerX, centerY,
+                    UiAnimation.withAlpha(UiPalette.caption(), 0.65F), false);
+        }
+        guiGraphics.disableScissor();
+    }
+
+    private void renderCard(GuiGraphics guiGraphics, int top, int bottom, int slotsTop, Component title, int rows,
+            int scroll) {
+        int x0 = this.leftPos + this.commonCardLeft;
+        int x1 = this.leftPos + this.commonCardRight;
+        int y0 = this.topPos + top - scroll;
+        int y1 = this.topPos + bottom - scroll;
+        int viewTop = this.topPos + this.commonViewportTop - CARD_PAD;
+        int viewBottom = this.topPos + this.commonViewportBottom + CARD_PAD;
+        if (y1 < viewTop || y0 > viewBottom) {
+            return;
+        }
+        guiGraphics.fill(x0, y0, x1, y1, UiPalette.slotFill());
+        guiGraphics.fill(x0, y0, x1, y0 + 1, UiPalette.slotBorder());
+        guiGraphics.fill(x0, y1 - 1, x1, y1, UiPalette.slotBorder());
+        guiGraphics.fill(x0, y0, x0 + 1, y1, UiPalette.slotBorder());
+        guiGraphics.fill(x1 - 1, y0, x1, y1, UiPalette.slotBorder());
+        guiGraphics.fill(x0 + 3, y0 + 3, x0 + 5, y0 + 9, UiPalette.accent());
+        guiGraphics.drawString(this.font, title, x0 + 7, y0 + 2, UiPalette.caption(), false);
+
+        int columns = Math.max(1, this.layout.columns());
+        for (int row = 0; row < rows; row++) {
+            int cellY = this.topPos + slotsTop - scroll + row * CreativeGridLayout.CELL;
+            if (cellY + 17 < viewTop || cellY > viewBottom) {
+                continue;
+            }
+            for (int column = 0; column < columns; column++) {
+                int cellX = this.leftPos + this.layout.gridX() + column * CreativeGridLayout.CELL;
+                guiGraphics.fill(cellX, cellY, cellX + 17, cellY + 17, UiAnimation.withAlpha(UiPalette.slotBorder(), 0.3F));
+                guiGraphics.fill(cellX + 1, cellY + 1, cellX + 16, cellY + 16,
+                        UiAnimation.withAlpha(UiPalette.slotFill(), 0.55F));
+            }
+        }
+    }
+
+    private void renderCommonScrollbar(GuiGraphics guiGraphics) {
+        int trackX = this.leftPos + this.layout.scrollbarX();
+        int trackY = this.topPos + this.layout.scrollbarY();
+        int trackWidth = CreativeGridLayout.SCROLLBAR_WIDTH;
+        int trackHeight = this.layout.scrollbarHeight();
+        guiGraphics.fill(trackX, trackY, trackX + trackWidth, trackY + trackHeight, UiPalette.scrollTrack());
+        if (this.commonMaxScroll <= 0) {
+            return;
+        }
+        int viewport = Math.max(1, this.commonViewportBottom - this.commonViewportTop);
+        int thumbHeight = Math.max(SCROLL_THUMB_MIN_HEIGHT, trackHeight * viewport / Math.max(viewport, this.commonTotalHeight));
+        float ratio = Mth.clamp(this.pageScroll / (float) this.commonMaxScroll, 0F, 1F);
+        int thumbY = trackY + (int) (ratio * (trackHeight - thumbHeight));
+        guiGraphics.fill(trackX + 1, thumbY, trackX + trackWidth - 1, thumbY + thumbHeight, UiPalette.scrollThumb());
+        if (UiPalette.layered()) {
+            guiGraphics.fill(trackX + 1, thumbY, trackX + trackWidth - 1, thumbY + 1, UiPalette.layerLight());
+            guiGraphics.fill(trackX + 1, thumbY + thumbHeight - 1, trackX + trackWidth - 1, thumbY + thumbHeight,
+                    UiPalette.layerDark());
+        }
+    }
+
+    /** Fades, pulses and delete ghosts drawn over the slots after they have been rendered. */
+    private void renderCommonOverlays(GuiGraphics guiGraphics) {
+        long now = Util.getMillis();
+        if (!commonSelected) {
+            return;
+        }
+        this.pushContentTransform(guiGraphics);
+        if (this.pinPulseItem != null) {
+            float pulse = UiAnimation.progress(this.pinPulseStart, 320L, now);
+            if (pulse >= 1F) {
+                this.pinPulseItem = null;
+            } else {
+                int color = UiAnimation.withAlpha(UiPalette.accent(), (float) Math.sin(Math.PI * pulse));
+                int scroll = this.commonScroll();
+                for (CommonSlot slot : this.commonSlots) {
+                    if (slot.section() != SECTION_PINNED || slot.stack().getItem() != this.pinPulseItem) {
+                        continue;
+                    }
+                    int sx = this.leftPos + slot.baseX();
+                    int sy = this.topPos + slot.baseY() - scroll;
+                    this.drawOutline(guiGraphics, sx, sy, 17, color);
+                }
+            }
+        }
+        float ghost = UiAnimation.progress(this.deleteFadeStart, 200L, now);
+        if (ghost < 1F) {
+            int inset = (int) (ghost * 5F);
+            int sx = this.deleteFadeX + inset;
+            int sy = this.deleteFadeY + inset;
+            int size = 17 - inset * 2;
+            int color = UiAnimation.withAlpha(UiPalette.accent(), (1F - ghost) * 0.85F);
+            this.drawOutline(guiGraphics, sx, sy, size, color);
+        }
+        this.popContentTransform(guiGraphics);
+    }
+
+    private void drawOutline(GuiGraphics guiGraphics, int x, int y, int size, int color) {
+        if (size <= 1) {
+            guiGraphics.fill(x, y, x + size, y + size, color);
+            return;
+        }
+        guiGraphics.fill(x, y, x + size, y + 1, color);
+        guiGraphics.fill(x, y + size - 1, x + size, y + size, color);
+        guiGraphics.fill(x, y, x + 1, y + size, color);
+        guiGraphics.fill(x + size - 1, y, x + size, y + size, color);
     }
 
     // ------------------------------------------------------------------
@@ -773,6 +1740,25 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
 
     @Override
     protected void renderBg(GuiGraphics guiGraphics, float partialTick, int mouseX, int mouseY) {
+        long now = Util.getMillis();
+        long previousFrame = this.searchLastFrame;
+        this.searchLastFrame = now;
+        if (commonSelected) {
+            long pagePrevious = this.pageLastFrame;
+            this.pageScroll = UiAnimation.smoothTowards(this.pageScroll, this.pageScrollTarget, now, pagePrevious, 60F);
+            this.pageLastFrame = now;
+        }
+        if (this.isPageAnimating()) {
+            this.updatePageSlide(now);
+        } else if (!commonSelected) {
+            this.updateGridSlide(now);
+        } else if (this.gridSlideAppliedPx != 0) {
+            this.resetGridSlide();
+        }
+        if (commonSelected) {
+            this.updateCommonSlotPositions();
+        }
+
         int x0 = this.leftPos;
         int y0 = this.topPos;
         int x1 = x0 + this.imageWidth;
@@ -821,32 +1807,64 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         guiGraphics.fill(x0 + CreativeGridLayout.TAB_BAR_WIDTH, y0 + edge, x0 + CreativeGridLayout.TAB_BAR_WIDTH + 1, y1 - edge, UiPalette.separator());
         this.hoveredTab = this.tabList.render(guiGraphics, this.font, mouseX, mouseY, selectedTab);
 
+        // Right favourite strip: same recess as the tab strip, FavoritesTabPanel draws its entries on top.
+        int rightBarX = x0 + this.layout.rightBarX();
+        guiGraphics.fill(rightBarX, y0 + edge, x1 - edge, y1 - edge, UiPalette.tabBar());
+        guiGraphics.fill(rightBarX - 1, y0 + edge, rightBarX, y1 - edge, UiPalette.separator());
+        this.hoveredFavorite = this.favoritesTab.render(guiGraphics, this.font, mouseX, mouseY, selectedTab,
+                commonSelected);
+
         // Search field recess; SearchBar draws its text on top of it.
         int searchLeft = x0 + this.layout.searchX();
         int searchTop = y0 + this.layout.searchY();
         int searchRight = searchLeft + this.layout.searchWidth();
         int searchFieldBottom = searchTop + CreativeGridLayout.SEARCH_BAR_HEIGHT;
         guiGraphics.fill(searchLeft, searchTop, searchRight, searchFieldBottom, UiPalette.searchField());
-        if (this.searchBar != null && this.searchBar.isFocused()) {
-            guiGraphics.fill(searchLeft, searchTop, searchRight, searchTop + 1, UiPalette.searchFocus());
-            guiGraphics.fill(searchLeft, searchFieldBottom - 1, searchRight, searchFieldBottom, UiPalette.searchFocus());
-            guiGraphics.fill(searchLeft, searchTop, searchLeft + 1, searchFieldBottom, UiPalette.searchFocus());
-            guiGraphics.fill(searchRight - 1, searchTop, searchRight, searchFieldBottom, UiPalette.searchFocus());
+        boolean searchFocused = this.searchBar != null && this.searchBar.isFocused();
+        this.searchFocusAnim = UiAnimation.smoothTowards(this.searchFocusAnim, searchFocused ? 1F : 0F,
+                now, previousFrame, 45F);
+        if (this.searchFocusAnim > 0.01F) {
+            int focusColor = UiAnimation.withAlpha(UiPalette.searchFocus(), this.searchFocusAnim);
+            guiGraphics.fill(searchLeft, searchTop, searchRight, searchTop + 1, focusColor);
+            guiGraphics.fill(searchLeft, searchFieldBottom - 1, searchRight, searchFieldBottom, focusColor);
+            guiGraphics.fill(searchLeft, searchTop, searchLeft + 1, searchFieldBottom, focusColor);
+            guiGraphics.fill(searchRight - 1, searchTop, searchRight, searchFieldBottom, focusColor);
         }
 
-        // Search bar strip separator.
+        // Search bar strip separator. It stops at the right strip so it cannot cut through the common-items tab.
         int searchBottom = y0 + CreativeGridLayout.SEARCH_BAR_HEIGHT + CreativeGridLayout.PADDING - 1;
-        guiGraphics.fill(x0 + CreativeGridLayout.TAB_BAR_WIDTH + 1, searchBottom, x1 - edge, searchBottom + 1, UiPalette.separator());
+        guiGraphics.fill(x0 + CreativeGridLayout.TAB_BAR_WIDTH + 1, searchBottom, rightBarX, searchBottom + 1, UiPalette.separator());
 
-        this.renderSlotFrames(guiGraphics, this.layout.gridX(), this.layout.gridY(), this.layout.columns(), this.layout.rows());
-        this.renderSlotFrames(guiGraphics, this.layout.craftingX(), this.layout.craftingY(),
-                CreativeGridLayout.CRAFT_GRID_SIZE, CreativeGridLayout.CRAFT_GRID_SIZE);
-        this.renderSlotFrames(guiGraphics, this.layout.resultX(), this.layout.resultY(), 1, 1);
-        this.renderCraftingArrow(guiGraphics);
+        this.pushContentTransform(guiGraphics);
+        if (commonSelected) {
+            this.renderCommonCards(guiGraphics);
+        } else {
+            int gridClipX = x0 + this.layout.gridX();
+            int gridClipY = y0 + this.layout.gridY();
+            int gridClipW = this.layout.columns() * CreativeGridLayout.CELL;
+            int gridClipH = this.layout.rows() * CreativeGridLayout.CELL;
+            guiGraphics.enableScissor(gridClipX, gridClipY, gridClipX + gridClipW, gridClipY + gridClipH);
+            this.renderSlotFrames(guiGraphics, this.layout.gridX(),
+                    this.layout.gridY() + this.gridSlideOffsetPx, this.layout.columns(), this.layout.rows());
+            if (!this.gridSlideOutgoing.isEmpty() && this.gridSlideDirection != 0) {
+                this.renderSlotFrames(guiGraphics, this.layout.gridX(), this.outgoingRowY(),
+                        this.layout.columns(), 1);
+            }
+            guiGraphics.disableScissor();
+        }
+        this.popContentTransform(guiGraphics);
+        if (this.layout.showCrafting()) {
+            this.renderSlotFrames(guiGraphics, this.layout.craftingX(), this.layout.craftingY(),
+                    CreativeGridLayout.CRAFT_GRID_SIZE, CreativeGridLayout.CRAFT_GRID_SIZE);
+            this.renderSlotFrames(guiGraphics, this.layout.resultX(), this.layout.resultY(), 1, 1);
+            this.renderCraftingArrow(guiGraphics);
+        }
         this.relicButton.render(guiGraphics, this.font, mouseX, mouseY);
-        this.renderSlotFrames(guiGraphics, this.layout.inventoryX(), this.layout.inventoryY(), 9, 3);
-        this.renderSlotFrames(guiGraphics, this.layout.armorX(), this.layout.armorY(), 2, 2);
-        this.renderSlotFrames(guiGraphics, this.layout.offhandX(), this.layout.offhandY(), 1, 1);
+        if (this.layout.showInventory()) {
+            this.renderSlotFrames(guiGraphics, this.layout.inventoryX(), this.layout.inventoryY(), 9, 3);
+            this.renderSlotFrames(guiGraphics, this.layout.armorX(), this.layout.armorY(), 2, 2);
+            this.renderSlotFrames(guiGraphics, this.layout.offhandX(), this.layout.offhandY(), 1, 1);
+        }
         this.renderSlotFrames(guiGraphics, this.layout.hotbarX(), this.layout.hotbarY(), 9, 1);
 
         // The destroy slot wears the panel's own slot frame so it blends in, with vanilla's cross blitted inside it.
@@ -855,12 +1873,18 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         this.renderSlotFrames(guiGraphics, this.layout.destroyX(), this.layout.destroyY(), 1, 1);
         guiGraphics.blit(DESTROY_ICON, destroyX + 1, destroyY + 1, 0, 0.0F, 0.0F, 16, 16, 16, 16);
 
-        // Player area separator.
-        int playerTop = y0 + this.layout.inventoryY() - CreativeGridLayout.PADDING;
-        guiGraphics.fill(x0 + CreativeGridLayout.TAB_BAR_WIDTH + 1, playerTop, x1 - edge, playerTop + 1, UiPalette.separator());
+        // Player area separator. Same as the search strip: ends at the right strip instead of crossing it.
+        int playerTop = y0 + this.layout.playerTop();
+        guiGraphics.fill(x0 + CreativeGridLayout.TAB_BAR_WIDTH + 1, playerTop, rightBarX, playerTop + 1, UiPalette.separator());
 
-        this.renderPlayerModel(guiGraphics, mouseX, mouseY);
-        this.renderScrollbar(guiGraphics);
+        if (this.layout.showPaperDoll()) {
+            this.renderPlayerModel(guiGraphics, mouseX, mouseY);
+        }
+        if (commonSelected) {
+            this.renderCommonScrollbar(guiGraphics);
+        } else {
+            this.renderScrollbar(guiGraphics);
+        }
     }
 
     /** The player model in the player area, turning with the mouse exactly like the vanilla inventory does. */
@@ -924,8 +1948,12 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
 
         int visibleRows = this.layout.rows();
         int totalRows = this.menu.calculateRowCount() + visibleRows;
+        long now = Util.getMillis();
+        this.scrollThumbPos = UiAnimation.smoothTowards(this.scrollThumbPos, this.menu.scrollOffs(), now,
+                this.scrollThumbLastFrame, 55F);
+        this.scrollThumbLastFrame = now;
         int thumbHeight = Math.max(SCROLL_THUMB_MIN_HEIGHT, trackHeight * visibleRows / totalRows);
-        int thumbY = trackY + (int) (this.menu.scrollOffs() * (float) (trackHeight - thumbHeight));
+        int thumbY = trackY + (int) (this.scrollThumbPos * (float) (trackHeight - thumbHeight));
         guiGraphics.fill(trackX + 1, thumbY, trackX + trackWidth - 1, thumbY + thumbHeight, UiPalette.scrollThumb());
         if (UiPalette.layered()) {
             guiGraphics.fill(trackX + 1, thumbY, trackX + trackWidth - 1, thumbY + 1, UiPalette.layerLight());
@@ -935,8 +1963,25 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
 
     @Override
     public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
+        this.lastMouseX = mouseX;
+        this.lastMouseY = mouseY;
+        // The hover card is timed here because the delay is wall-clock based, not tick based.
+        this.searchHelp.update(mouseX, mouseY, this.isOverSearchField(mouseX, mouseY),
+                this.searchBar != null && this.searchBar.isFocused(), !this.settingsPanel.isOpen(),
+                this.layout, this.leftPos, this.topPos, this.width, this.height, this.font);
         this.purgeForeignWidgets();
         super.render(guiGraphics, mouseX, mouseY, partialTick);
+        this.renderOutgoingRow(guiGraphics);
+        // Item stacks write depth at z=150; lift the fades and pulses above them so the page-flip reads clearly.
+        guiGraphics.pose().pushPose();
+        guiGraphics.pose().translate(0.0F, 0.0F, 300.0F);
+        this.renderCommonOverlays(guiGraphics);
+        // The outgoing page fades into the panel colour: a veil over the content, lifted above the item stacks.
+        if (this.isPageAnimating() && this.pageAnimAlpha < 1F) {
+            int veil = UiAnimation.withAlpha(UiPalette.panel(), 1F - this.pageAnimAlpha);
+            guiGraphics.fill(contentClipLeft(), contentClipTop(), contentClipRight(), contentClipBottom(), veil);
+        }
+        guiGraphics.pose().popPose();
 
         // Vanilla asks for the hovered slot's tooltip from its own render() override, which this screen does not
         // inherit; without this call the item information never appears. The call guards itself: no tooltip while
@@ -946,7 +1991,7 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         // tooltip is then submitted here and the panel is painted on top at the same depth, which lets the two blit
         // over one another. Suppressing the item tooltip while the panel is open is also what vanilla does when a
         // dialog covers the slots, and the two tooltips below already take the same guard.
-        if (!this.settingsPanel.isOpen()) {
+        if (!this.settingsPanel.isOpen() && !this.searchHelp.isVisible()) {
             this.renderTooltip(guiGraphics, mouseX, mouseY);
         }
 
@@ -960,7 +2005,16 @@ public class CreativeGridScreen extends AbstractContainerScreen<CreativeItemPick
         guiGraphics.pose().pushPose();
         guiGraphics.pose().translate(0.0F, 0.0F, 400.0F);
         this.settingsPanel.render(guiGraphics, this.font, mouseX, mouseY);
+        this.searchHelp.render(guiGraphics, this.font, mouseX, mouseY);
+        this.contextMenu.render(guiGraphics, this.font, mouseX, mouseY);
         guiGraphics.pose().popPose();
+
+        if (this.hoveredFavorite != null && !this.settingsPanel.isOpen() && !this.contextMenu.isOpen()) {
+            Component label = this.hoveredFavorite.commonItems()
+                    ? Component.translatable("creativewell.favorites.common")
+                    : this.hoveredFavorite.tab().getDisplayName();
+            guiGraphics.renderTooltip(this.font, label, mouseX, mouseY);
+        }
 
         if (this.hoveredTab != null && !this.settingsPanel.isOpen()) {
             guiGraphics.renderTooltip(this.font, this.hoveredTab.getDisplayName(), mouseX, mouseY);

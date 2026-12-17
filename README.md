@@ -1,6 +1,6 @@
 # Creative well if you can
 
-NeoForge 1.21.1 · MIT · mod id `creativewell` · v0.1.1
+NeoForge 1.21.1 · MIT · mod id `creativewell` · v0.1.3
 
 ## English
 
@@ -14,6 +14,9 @@ Rewrites the creative-mode inventory screen for speed and comfort.
 - **JEI search link** — off, one-way (JEI → here) or both ways.
 - **Style** — switch between the dark modern look and a vanilla-like light grey one in the settings panel.
 - **Relics** button.
+- **Favorites sidebar** on the right — common items page (recently taken, live JEI bookmarks, unlimited personal favorites), quick take-out, right-click a left tab to favorite it, press `D` to remove a favorite.
+- **Layout options** — hide the crafting grid, paper doll, or inventory (hotbar stays), with JEI expanding into the freed space.
+- **Smooth animations** — scrolling, page turns, and tab switches (old page shrinks and fades, new page slides in from the side the tab sits on).
 
 ## 中文
 
@@ -27,6 +30,9 @@ Rewrites the creative-mode inventory screen for speed and comfort.
 - JEI 搜索联动：关闭 / 单向（JEI → 此处）/ 双向。
 - 风格：在设置面板里切换深色现代外观与类原版的浅灰外观。
 - **Relics** 按钮。
+- 右侧收藏标签栏：常用物品页（最近取用、JEI 书签实时同步、无限格我的收藏），可快捷取出、右键左侧标签收藏、按 `D` 删除收藏。
+- 布局选项：可隐藏合成栏、纸娃娃、物品栏（保留快捷栏），JEI 自动占用腾出的空间。
+- 平滑动画：上下滚动、翻页与标签切换（旧页缩小淡出，新页按标签所在方向滑入）。
 
 ## Dependencies / 依赖
 
@@ -43,7 +49,7 @@ $env:JAVA_HOME='<path-to-jdk21>'; .\gradlew.bat build --console=plain -q
 JAVA_HOME=<path-to-jdk21> ./gradlew build
 ```
 
-Output jar: `build/libs/creativewell-0.1.1.jar`. 产物：`build/libs/creativewell-0.1.1.jar`。
+Output jar: `build/libs/creativewell-0.1.3.jar`. 产物：`build/libs/creativewell-0.1.3.jar`。
 
 ## License / 许可
 

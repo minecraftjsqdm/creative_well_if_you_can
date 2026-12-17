@@ -73,6 +73,10 @@ public final class CreativeGridConfig {
     private static final ModConfigSpec.EnumValue<SearchShareMode> SEARCH_SHARE_MODE;
     private static final ModConfigSpec.EnumValue<JeiLinkMode> JEI_LINK_MODE;
     private static final ModConfigSpec.EnumValue<Style> STYLE;
+    private static final ModConfigSpec.BooleanValue ENABLE_JEI_SEARCH;
+    private static final ModConfigSpec.BooleanValue HIDE_CRAFTING;
+    private static final ModConfigSpec.BooleanValue HIDE_PAPER_DOLL;
+    private static final ModConfigSpec.BooleanValue HIDE_INVENTORY;
 
     static {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
@@ -104,7 +108,21 @@ public final class CreativeGridConfig {
                         "VANILLA is the light grey look with bevelled slots.",
                         "AE2 is the pale grey-violet terminal look with blue-grey slots.",
                         "CREATE is the dark chocolate window with cream panels and brass accents.")
-                .defineEnum("style", Style.MODERN);
+                .defineEnum("style", Style.VANILLA);
+        ENABLE_JEI_SEARCH = builder
+                .comment("true parses the search box with JEI-style syntax:",
+                        "@mod, #tag, &id, $tooltip, %creativeTab, ^color, -exclude, \"phrase\", | for OR, \\ to escape.",
+                        "false uses the plain substring match and vanilla's search tree.")
+                .define("enableJeiSearch", true);
+        HIDE_CRAFTING = builder
+                .comment("true hides the 3x3 crafting block and its result slot.")
+                .define("hideCrafting", false);
+        HIDE_PAPER_DOLL = builder
+                .comment("true hides the player model beside the inventory.")
+                .define("hidePaperDoll", false);
+        HIDE_INVENTORY = builder
+                .comment("true hides the 3x9 backpack, armor and offhand slots; the hotbar stays visible.")
+                .define("hideInventory", false);
         builder.pop();
         SPEC = builder.build();
     }
@@ -158,6 +176,39 @@ public final class CreativeGridConfig {
 
     public static void setStyle(Style style) {
         STYLE.set(style);
+    }
+
+    /** True when the search box should parse JEI-style syntax instead of the plain substring match. */
+    public static boolean jeiSearchEnabled() {
+        return ENABLE_JEI_SEARCH.get();
+    }
+
+    public static void setJeiSearchEnabled(boolean value) {
+        ENABLE_JEI_SEARCH.set(value);
+    }
+
+    public static boolean hideCrafting() {
+        return HIDE_CRAFTING.get();
+    }
+
+    public static void setHideCrafting(boolean value) {
+        HIDE_CRAFTING.set(value);
+    }
+
+    public static boolean hidePaperDoll() {
+        return HIDE_PAPER_DOLL.get();
+    }
+
+    public static void setHidePaperDoll(boolean value) {
+        HIDE_PAPER_DOLL.set(value);
+    }
+
+    public static boolean hideInventory() {
+        return HIDE_INVENTORY.get();
+    }
+
+    public static void setHideInventory(boolean value) {
+        HIDE_INVENTORY.set(value);
     }
 
     /** True when the picker should use the light vanilla-like palette. */

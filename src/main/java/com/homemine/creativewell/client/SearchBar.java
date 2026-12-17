@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import javax.annotation.Nullable;
+import com.homemine.creativewell.config.CreativeGridConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.components.EditBox;
@@ -124,6 +125,12 @@ public final class SearchBar {
             return new Result(List.copyOf(source), false);
         }
 
+        // The JEI-style parser owns the query when it is on, and it never needs a vanilla search tree: those trees
+        // would treat @, # and - as plain text, which is exactly what the player is asking not to happen.
+        if (CreativeGridConfig.jeiSearchEnabled()) {
+            return new Result(JeiSearchMatcher.filter(source, trimmed), false);
+        }
+
         boolean byTag = trimmed.charAt(0) == '#';
         String term = (byTag ? trimmed.substring(1) : trimmed).trim().toLowerCase(Locale.ROOT);
         if (term.isEmpty()) {
@@ -149,6 +156,10 @@ public final class SearchBar {
      * False for a query that needs no tree at all, which is also what keeps the screen from retrying forever.
      */
     public static boolean treeReady(@Nullable Minecraft minecraft, CreativeModeTab tab, String query) {
+        if (CreativeGridConfig.jeiSearchEnabled()) {
+            return false;
+        }
+
         String trimmed = query.trim();
         if (trimmed.isEmpty()) {
             return false;
@@ -170,6 +181,7 @@ public final class SearchBar {
     public static void invalidateCaches() {
         NAME_CACHE.clear();
         TAG_CACHE.clear();
+        JeiSearchMatcher.invalidateCaches();
     }
 
     /**

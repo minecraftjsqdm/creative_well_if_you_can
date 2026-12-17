@@ -15,11 +15,13 @@ public final class CreativeGridLayout {
     public static final int CELL = 18;
     /** Width of the vertical tab strip along the left edge of the panel. */
     public static final int TAB_BAR_WIDTH = TabListPanel.TAB_BAR_WIDTH;
+    /** Width of the favourites strip along the right edge of the panel. */
+    public static final int RIGHT_TAB_BAR_WIDTH = TAB_BAR_WIDTH;
     /** Width of the scroll track along the right edge of the grid. */
     public static final int SCROLLBAR_WIDTH = 12;
     /** Height reserved at the top of the panel for the search bar. */
     public static final int SEARCH_BAR_HEIGHT = 14;
-    /** Height reserved at the bottom of the panel for the player inventory + hotbar. */
+    /** Height reserved at the bottom of the panel for the player inventory + hotbar (all modules shown). */
     public static final int PLAYER_AREA_HEIGHT = 100;
     /** Gap between the panel's inner blocks. */
     public static final int PADDING = 4;
@@ -45,11 +47,15 @@ public final class CreativeGridLayout {
     public static final int AVATAR_HEIGHT = 62;
     /** Gap between the player model box and the crafting grid. */
     public static final int AVATAR_GAP = 4;
+    /** Width of the crafting grid + result arrow + result slot. */
+    private static final int CRAFT_BLOCK_WIDTH = CRAFT_GRID_SIZE * CELL + CRAFT_RESULT_GAP + CELL;
     /** Width of the crafting + backpack + armor blocks, without the player model box. */
-    public static final int PLAYER_BLOCK_WIDTH = CRAFT_GRID_SIZE * CELL + CRAFT_RESULT_GAP + CELL
+    public static final int PLAYER_BLOCK_WIDTH = CRAFT_BLOCK_WIDTH
             + CRAFT_PLAYER_GAP + 9 * CELL + PLAYER_ARMOR_GAP + 2 * CELL;
-    /** Width the player area needs no matter how few columns the grid has. */
+    /** Width the player area needs when every module is shown. */
     public static final int PLAYER_BAND_WIDTH = AVATAR_WIDTH + AVATAR_GAP + PLAYER_BLOCK_WIDTH;
+    /** Width of the hotbar + destroy block when the backpack is hidden. */
+    private static final int HOTBAR_BLOCK_WIDTH = 9 * CELL + PADDING + CELL;
 
     private final int panelX;
     private final int panelY;
@@ -83,6 +89,10 @@ public final class CreativeGridLayout {
     private final int gearY;
     private final int avatarX;
     private final int avatarY;
+    private final int rightBarX;
+    private final boolean showCrafting;
+    private final boolean showPaperDoll;
+    private final boolean showInventory;
 
     private CreativeGridLayout(
             int panelX, int panelY, int panelWidth, int panelHeight, int columns, int rows,
@@ -92,7 +102,8 @@ public final class CreativeGridLayout {
             int armorX, int armorY, int offhandX, int offhandY,
             int destroyX, int destroyY,
             int craftingX, int craftingY, int resultX, int resultY,
-            int gearX, int gearY, int avatarX, int avatarY) {
+            int gearX, int gearY, int avatarX, int avatarY,
+            int rightBarX, boolean showCrafting, boolean showPaperDoll, boolean showInventory) {
         this.panelX = panelX;
         this.panelY = panelY;
         this.panelWidth = panelWidth;
@@ -125,79 +136,143 @@ public final class CreativeGridLayout {
         this.gearY = gearY;
         this.avatarX = avatarX;
         this.avatarY = avatarY;
+        this.rightBarX = rightBarX;
+        this.showCrafting = showCrafting;
+        this.showPaperDoll = showPaperDoll;
+        this.showInventory = showInventory;
+    }
+
+    /** Layout with every player module visible, for tests and the initial placeholder geometry. */
+    public static CreativeGridLayout compute(
+            int screenWidth, int screenHeight, int maxColumns, int jeiLeft, int jeiRight, boolean ignoreJei) {
+        return compute(screenWidth, screenHeight, maxColumns, jeiLeft, jeiRight, ignoreJei, false, false, false);
     }
 
     /**
      * Fits the panel into the room that is left between the two strips JEI reserves, {@code jeiLeft} and
      * {@code jeiRight}.
      *
-     * <p>The player area needs {@link #PLAYER_BAND_WIDTH} pixels whatever the column count is, so the content
-     * block is never narrower than that band: with a small window the panel keeps the player area intact and JEI
-     * is the one that gets squeezed (the screen hands JEI the panel rectangle as an exclusion area). The grid
-     * and the player band are both centred inside the content block, so a narrow grid does not hug the tab bar
-     * and a wide grid does not push the player area against the left edge.</p>
-     *
-     * <p>{@code ignoreJei} is the "cram JEI too" mode: the panel then starts at the left margin and takes every
-     * pixel up to the right margin, so the extra columns grow into the space JEI would have kept in its left
-     * column instead of only pushing the right edge outwards.</p>
+     * <p>The player band under the grid is computed from whichever modules are currently shown. Its width and
+     * height shrink when the paper doll, crafting block or backpack are hidden, which lets the panel narrow and
+     * the grid grow taller. Both strips (left tabs and right favourites) are always part of the panel.</p>
      */
     public static CreativeGridLayout compute(
-            int screenWidth, int screenHeight, int maxColumns, int jeiLeft, int jeiRight, boolean ignoreJei) {
+            int screenWidth, int screenHeight, int maxColumns, int jeiLeft, int jeiRight, boolean ignoreJei,
+            boolean hideCrafting, boolean hidePaperDoll, boolean hideInventory) {
         int availableHeight = Math.max(0, screenHeight - MARGIN * 2);
 
         int gridLeft = TAB_BAR_WIDTH + PADDING;
         int gridY = SEARCH_BAR_HEIGHT + PADDING;
 
+        boolean showCrafting = !hideCrafting;
+        boolean showPaperDoll = !hidePaperDoll;
+        boolean showInventory = !hideInventory;
+
+        // Player band: whatever modules are visible, laid out left to right with the usual gaps.
+        int bandWidth = 0;
+        if (showPaperDoll) {
+            bandWidth += AVATAR_WIDTH + AVATAR_GAP;
+        }
+        if (showCrafting) {
+            bandWidth += CRAFT_BLOCK_WIDTH + CRAFT_PLAYER_GAP;
+        }
+        bandWidth += showInventory
+                ? 9 * CELL + PLAYER_ARMOR_GAP + 2 * CELL
+                : HOTBAR_BLOCK_WIDTH;
+
+        int contentHeight;
+        if (showInventory) {
+            contentHeight = Math.max(3 * CELL + 8 + CELL, showPaperDoll ? AVATAR_HEIGHT : 0);
+            if (showCrafting) {
+                contentHeight = Math.max(contentHeight, 3 * CELL);
+            }
+        } else {
+            contentHeight = CELL;
+            if (showPaperDoll) {
+                contentHeight = Math.max(contentHeight, AVATAR_HEIGHT);
+            }
+            if (showCrafting) {
+                contentHeight = Math.max(contentHeight, 3 * CELL);
+            }
+        }
+        int playerAreaHeight = 6 + contentHeight + 14;
+
         int roomLeft = MARGIN + (ignoreJei ? 0 : jeiLeft);
         int roomRight = screenWidth - MARGIN - (ignoreJei ? 0 : jeiRight);
         int roomWidth = Math.max(0, roomRight - roomLeft);
 
-        int roomForGrid = roomWidth - gridLeft - PADDING - SCROLLBAR_WIDTH;
-        int wanted = Math.max(roomForGrid, PLAYER_BAND_WIDTH);
+        // Space left for the content block between the left tabs and the right favourites strip.
+        int availableContent = roomWidth - gridLeft - PADDING - RIGHT_TAB_BAR_WIDTH - PADDING;
+        int roomForGrid = availableContent - PADDING - SCROLLBAR_WIDTH;
+        int wanted = Math.max(roomForGrid, bandWidth);
         int columns = Mth.clamp(wanted / CELL, MIN_COLUMNS, Math.max(MIN_COLUMNS, maxColumns));
 
         // The content block spans the grid plus its scroll track, but never less than the player band.
         int gridBlockWidth = columns * CELL + PADDING + SCROLLBAR_WIDTH;
-        int contentWidth = Math.max(gridBlockWidth, PLAYER_BAND_WIDTH);
-        int panelWidth = gridLeft + contentWidth + PADDING;
+        int contentWidth = Math.max(gridBlockWidth, bandWidth);
+        int panelWidth = gridLeft + contentWidth + PADDING + RIGHT_TAB_BAR_WIDTH;
+        int rightBarX = panelWidth - RIGHT_TAB_BAR_WIDTH;
 
-        // Centre the content block on the screen so the player band underneath it stays centred too; clamping to
-        // roomLeft only kicks in when the panel is too wide for the room and has to lean right.
-        int panelX = ignoreJei ? MARGIN : Math.max(roomLeft, screenWidth / 2 - gridLeft - contentWidth / 2);
+        // Centre the panel in the room JEI left over, but never let it slide under JEI when the window is narrow.
+        int maxX = Math.max(roomLeft, roomRight - panelWidth);
+        int panelX = ignoreJei ? MARGIN : Mth.clamp(screenWidth / 2 - panelWidth / 2, roomLeft, maxX);
 
         // The grid never hugs the tab bar when the content block is wider than the grid itself.
         int gridX = gridLeft + (contentWidth - gridBlockWidth) / 2;
 
-        int gridAreaHeight = availableHeight - SEARCH_BAR_HEIGHT - PLAYER_AREA_HEIGHT - PADDING * 2;
+        int gridAreaHeight = availableHeight - SEARCH_BAR_HEIGHT - playerAreaHeight - PADDING * 2;
         int rows = Math.max(1, gridAreaHeight / CELL);
-        int panelHeight = gridY + rows * CELL + PADDING + PLAYER_AREA_HEIGHT;
+        int panelHeight = gridY + rows * CELL + PADDING + playerAreaHeight;
         int panelY = MARGIN + Math.max(0, (availableHeight - panelHeight) / 2);
 
-        // The player area is one row band: the player model, 3x3 crafting grid -> arrow -> result, then the
-        // backpack, then the armor block with the offhand slot underneath it. The band is centred in the content
-        // block, so it stays centred under a wide grid and does not hug the tab bar under a narrow one.
-        int bandX = gridLeft + (contentWidth - PLAYER_BAND_WIDTH) / 2;
+        int bandX = gridLeft + (contentWidth - bandWidth) / 2;
         int inventoryY = gridY + rows * CELL + PADDING + 6;
-        int craftingX = bandX + AVATAR_WIDTH + AVATAR_GAP;
+
+        int cursor = bandX;
+        int avatarX = cursor;
+        int avatarY = inventoryY;
+        if (showPaperDoll) {
+            cursor += AVATAR_WIDTH + AVATAR_GAP;
+        }
+        int craftingX = cursor;
         int craftingY = inventoryY;
+        if (showCrafting) {
+            cursor += CRAFT_BLOCK_WIDTH + CRAFT_PLAYER_GAP;
+        }
+        int inventoryX = cursor;
         int resultX = craftingX + CRAFT_GRID_SIZE * CELL + CRAFT_RESULT_GAP;
         int resultY = craftingY;
-        int inventoryX = resultX + CELL + CRAFT_PLAYER_GAP;
-        int hotbarX = inventoryX;
-        int hotbarY = inventoryY + 3 * CELL + 8;
 
-        int armorX = inventoryX + 9 * CELL + PLAYER_ARMOR_GAP;
-        int armorY = inventoryY;
-        int offhandX = armorX;
-        int offhandY = armorY + 2 * CELL + 4;
-
-        // Vanilla puts its destroy slot beside the inventory; here it goes straight under the offhand slot,
-        // which is the only free cell in the armor column.
-        int destroyX = armorX;
-        int destroyY = offhandY + CELL + PADDING;
-
-        int avatarX = bandX;
-        int avatarY = inventoryY;
+        int hotbarX;
+        int hotbarY;
+        int armorX;
+        int armorY;
+        int offhandX;
+        int offhandY;
+        int destroyX;
+        int destroyY;
+        if (showInventory) {
+            hotbarX = inventoryX;
+            hotbarY = inventoryY + 3 * CELL + 8;
+            armorX = inventoryX + 9 * CELL + PLAYER_ARMOR_GAP;
+            armorY = inventoryY;
+            offhandX = armorX;
+            offhandY = armorY + 2 * CELL + 4;
+            // Vanilla puts its destroy slot beside the inventory; here it goes straight under the offhand slot,
+            // which is the only free cell in the armor column.
+            destroyX = armorX;
+            destroyY = offhandY + CELL + PADDING;
+        } else {
+            // Only the hotbar is left: centre it vertically in the player band and keep destroy beside it.
+            hotbarX = inventoryX;
+            hotbarY = inventoryY + (contentHeight - CELL) / 2;
+            armorX = inventoryX + 9 * CELL + PLAYER_ARMOR_GAP;
+            armorY = inventoryY;
+            offhandX = armorX;
+            offhandY = armorY + 2 * CELL + 4;
+            destroyX = hotbarX + 9 * CELL + PADDING;
+            destroyY = hotbarY;
+        }
 
         // The gear shares the search strip with the field and sits against the content block's right edge.
         int searchWidth = contentWidth - GEAR_SIZE - GEAR_GAP;
@@ -212,7 +287,8 @@ public final class CreativeGridLayout {
                 armorX, armorY, offhandX, offhandY,
                 destroyX, destroyY,
                 craftingX, craftingY, resultX, resultY,
-                gearX, gearY, avatarX, avatarY);
+                gearX, gearY, avatarX, avatarY,
+                rightBarX, showCrafting, showPaperDoll, showInventory);
     }
 
     /** Left edge of the panel, in screen pixels; {@code AbstractContainerScreen} uses it as {@code leftPos}. */
@@ -352,5 +428,32 @@ public final class CreativeGridLayout {
     /** Top edge of the player model box, panel-relative. */
     public int avatarY() {
         return this.avatarY;
+    }
+
+    /** Left edge of the right-hand favourites strip, panel-relative. */
+    public int rightBarX() {
+        return this.rightBarX;
+    }
+
+    /** Width of the content block between the two tab strips, including the grid scroll track. */
+    public int contentRight() {
+        return this.gridX + this.columns * CELL + PADDING;
+    }
+
+    /** Top edge of the player area, where its separator line and background are drawn. */
+    public int playerTop() {
+        return this.inventoryY - 6;
+    }
+
+    public boolean showCrafting() {
+        return this.showCrafting;
+    }
+
+    public boolean showPaperDoll() {
+        return this.showPaperDoll;
+    }
+
+    public boolean showInventory() {
+        return this.showInventory;
     }
 }

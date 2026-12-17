@@ -70,9 +70,35 @@ public final class JeiIntegration {
         }
     }
 
+    /** How many of JEI's ingredient columns fit in {@code pixels}; negative when nothing fits. */
+    public static int columnsForWidth(int pixels) {
+        return (pixels - LIST_OVERHEAD) / SLOT;
+    }
+
+    /**
+     * Lets JEI's ingredient list use up to {@code targetColumns} columns for as long as this screen offers that
+     * much free width, never going below its configured value. Returns {@code true} when the setting changed, so
+     * the caller knows to recompute the layout with the new reserve.
+     */
+    public static boolean budgetListColumns(int targetColumns) {
+        return isLoaded() && Bridge.budgetListColumns(targetColumns);
+    }
+
+    /** Puts JEI's ingredient columns back to what the user configured. */
+    public static void restoreListColumns() {
+        if (isLoaded()) {
+            Bridge.restoreListColumns();
+        }
+    }
+
     /** A one-line summary of the JEI state, for the layout log. */
     public static String describe() {
         return isLoaded() ? Bridge.describe() : "jei=absent";
+    }
+
+    /** JEI's bookmarked items in bookmark order; empty when JEI is missing or the internal lookup fails. */
+    public static java.util.List<net.minecraft.world.item.ItemStack> bookmarkItems() {
+        return isLoaded() ? Bridge.bookmarkItems() : java.util.List.of();
     }
 
     /** Only ever loaded on a JEI install, which is why the JEI types may appear here. */
@@ -97,6 +123,79 @@ public final class JeiIntegration {
         private static int estimateListWidth(IJeiRuntime runtime) {
             int columns = readInt(runtime, INGREDIENT_LIST, MAX_COLUMNS, MIN_LIST_COLUMNS);
             return Math.max(MIN_LIST_COLUMNS * SLOT, columns * SLOT + LIST_OVERHEAD);
+        }
+
+        /** Highest number of columns JEI accepts for its ingredient list. */
+        private static final int MAX_LIST_COLUMNS = 100;
+        private static int originalColumns = -1;
+
+        static boolean budgetListColumns(int targetColumns) {
+            IJeiRuntime runtime = CreativeWellJeiPlugin.runtime();
+            if (runtime == null) {
+                return false;
+            }
+            IJeiConfigValue<?> value = findValue(runtime, INGREDIENT_LIST, MAX_COLUMNS);
+            if (value == null || !(value.getValue() instanceof Number current)) {
+                return false;
+            }
+            if (originalColumns < 0) {
+                originalColumns = current.intValue();
+            }
+            int goal = Math.max(originalColumns,
+                    Math.min(MAX_LIST_COLUMNS, Math.max(MIN_LIST_COLUMNS, targetColumns)));
+            if (current.intValue() == goal) {
+                return false;
+            }
+            return setInt(value, goal);
+        }
+
+        static void restoreListColumns() {
+            int restore = originalColumns;
+            originalColumns = -1;
+            if (restore < 0) {
+                return;
+            }
+            IJeiRuntime runtime = CreativeWellJeiPlugin.runtime();
+            if (runtime == null) {
+                return;
+            }
+            IJeiConfigValue<?> value = findValue(runtime, INGREDIENT_LIST, MAX_COLUMNS);
+            if (value != null && value.getValue() instanceof Number current && current.intValue() != restore) {
+                setInt(value, restore);
+            }
+        }
+
+        @Nullable
+        private static IJeiConfigValue<?> findValue(IJeiRuntime runtime, String categoryName, String valueName) {
+            IJeiConfigManager manager = runtime.getConfigManager();
+            if (manager == null) {
+                return null;
+            }
+            for (IJeiConfigFile file : manager.getConfigFiles()) {
+                for (IJeiConfigCategory category : file.getCategories()) {
+                    if (!categoryName.equals(category.getName())) {
+                        continue;
+                    }
+                    for (IJeiConfigValue<?> value : category.getConfigValues()) {
+                        if (valueName.equals(value.getName())) {
+                            return value;
+                        }
+                    }
+                }
+            }
+            return null;
+        }
+
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private static boolean setInt(IJeiConfigValue<?> value, int goal) {
+            try {
+                return ((IJeiConfigValue) value).set(goal);
+            } catch (Throwable t) {
+                com.homemine.creativewell.CreativeWellMod.LOGGER.debug(
+                        "[creativewell] JEI column budget could not be applied: {}", t.toString());
+                originalColumns = -1;
+                return false;
+            }
         }
 
         private static int readInt(IJeiRuntime runtime, String categoryName, String valueName, int fallback) {
@@ -133,6 +232,91 @@ public final class JeiIntegration {
             if (runtime != null) {
                 runtime.getIngredientFilter().setFilterText(text);
             }
+        }
+
+        private static boolean bookmarkFailureLogged;
+
+        /**
+         * JEI exposes no public getter for the bookmark list, so the internal {@code BookmarkList} is read through
+         * reflection. Any mismatch is logged once and turned into an empty list rather than reaching the screen.
+         */
+        static java.util.List<net.minecraft.world.item.ItemStack> bookmarkItems() {
+            IJeiRuntime runtime = CreativeWellJeiPlugin.runtime();
+            if (runtime == null) {
+                return java.util.List.of();
+            }
+            try {
+                // JEI 19.70's IBookmarkManager has no getter for the list; the bookmark overlay owns the
+                // BookmarkList, whose getElements() returns the displayed bookmarks in order.
+                Object source = runtime.getBookmarkOverlay();
+                if (source == null) {
+                    source = runtime.getBookmarkManager();
+                }
+                Object list = source == null ? null : invokeNoArg(source, "getBookmarkList");
+                if (list == null && source != null) {
+                    list = source;
+                }
+                Object elements = list == null ? null : invokeNoArg(list, "getElements");
+                if (!(elements instanceof Iterable<?> iterable)) {
+                    return java.util.List.of();
+                }
+                java.util.List<Object> copy = new java.util.ArrayList<>();
+                for (Object element : iterable) {
+                    copy.add(element);
+                }
+                java.util.List<net.minecraft.world.item.ItemStack> result = new java.util.ArrayList<>();
+                for (Object element : copy) {
+                    net.minecraft.world.item.ItemStack stack = extractStack(element);
+                    if (stack != null && !stack.isEmpty()) {
+                        result.add(stack);
+                    }
+                }
+                return result;
+            } catch (Throwable t) {
+                if (!bookmarkFailureLogged) {
+                    bookmarkFailureLogged = true;
+                    com.homemine.creativewell.CreativeWellMod.LOGGER.debug(
+                            "[creativewell] JEI bookmark lookup unavailable: {}", t.toString());
+                }
+                return java.util.List.of();
+            }
+        }
+
+        @Nullable
+        private static net.minecraft.world.item.ItemStack extractStack(Object element) throws Exception {
+            if (element == null) {
+                return null;
+            }
+            Object typed = invokeNoArg(element, "getTypedIngredient");
+            Object candidate = typed != null ? typed : element;
+            Object stack = invokeNoArg(candidate, "getItemStack");
+            if (stack instanceof java.util.Optional<?> optional) {
+                if (optional.orElse(null) instanceof net.minecraft.world.item.ItemStack item && !item.isEmpty()) {
+                    return item;
+                }
+            } else if (stack instanceof net.minecraft.world.item.ItemStack item && !item.isEmpty()) {
+                return item;
+            }
+            Object ingredient = invokeNoArg(candidate, "getIngredient");
+            if (ingredient instanceof net.minecraft.world.item.ItemStack item && !item.isEmpty()) {
+                return item;
+            }
+            return null;
+        }
+
+        @Nullable
+        private static Object invokeNoArg(Object target, String name) throws Exception {
+            Class<?> type = target.getClass();
+            while (type != null) {
+                try {
+                    java.lang.reflect.Method method = type.getDeclaredMethod(name);
+                    method.setAccessible(true);
+                    return method.invoke(target);
+                } catch (NoSuchMethodException e) {
+                    type = type.getSuperclass();
+                }
+            }
+            return null;
         }
 
         static String describe() {
